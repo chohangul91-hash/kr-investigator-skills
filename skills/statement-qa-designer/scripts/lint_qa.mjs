@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+// 문답조서 질문지 자동 점검 CLI (외부 패키지 없음, Node 18+)
+// 사용법: node lint_qa.mjs <파일경로>  또는  cat draft.md | node lint_qa.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import tty from 'node:tty';
+import { fileURLToPath } from 'node:url';
+
+// 잘못·부당함 등 결론을 전제하는 표현은 인정·부인 병기 여부와 무관하게 원문에서 먼저 차단한다
+const PREMISE_LEADING_RE = /(잘못(?:을)?\s*인정|잘못(?:했|한\s*것)|부당하(?:게|지\s*않)|심각한\s*문제|당연히|명백히|부적절하지\s*않)/;
+// 종결 어미 기반 유도 표현은 중립적 인정·부인 병기 구간을 제외한 뒤 검사한다
+const ENDING_LEADING_RE = /(인정하(?:시|십니)?(?:죠|지요|나요|잖아요)|(?:맞|않|아니)(?:죠|지요|잖아요)|한\s*것이\s*맞(?:습니까|나요|죠))/;
+const NEUTRAL_ADMIT_DENY_SPAN_RE = /(?:인정하(?:시|십니|십)?(?:까|ㅂ니까|나요)?[\s,·/]+(?:또는\s*|아니면\s*)?부인하(?:시|십니|십)?(?:까|ㅂ니까|나요)?|부인하(?:시|십니|십)?(?:까|ㅂ니까|나요)?[\s,·/]+(?:또는\s*|아니면\s*)?인정하(?:시|십니|십)?(?:까|ㅂ니까|나요)?)/g;
+const EMOTION_RE = /(기분이\s*어땠|심정이\s*어땠|생생하게\s*묘사|표정이\s*얼마나|얼마나\s*화|마음이\s*어땠|느낌을\s*자세히)/;
+const DOUBLE_QUOTE_RE = /["“][^"”]{2,}["”]/;
+// 작은따옴표 인용 발언('당장 나가라'라고 했습니까?)은 조직명('운영지원팀')과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
+const SINGLE_SPEECH_QUOTE_RE = /['‘][^'’]{2,}['’]\s*(?:이?라고|라는|고\s*(?:말|발언|소리|폭언|지시|했|하였))/;
+const ALL_QUOTES_RE = /["“][^"”]*["”]|['‘][^'’]*['’]/g;
+const SOURCE_RE = /(?:(?:신고서|진술서|문답조서|녹취록?|메신저|문자|카카오톡|이메일|공문|회의록|캡처|영상|사진|제출된|첨부\s*\d*|조사\s*자료|관련\s*기록|참고인\s*진술)(?:에\s*(?:따르면|의하면|기재된|확인|첨부된)?|에서|상|을|를)?|진술(?:에\s*(?:따르면|의하면)|에서)|자료(?:에\s*(?:따르면|의하면)|를\s*보면))/;
+const Q_NUM_PAT = String.raw`\d+(?:\s*[-–의]\s*\d+)?`;
+const Q_SPLIT_RE = new RegExp(`\\n(?=[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*${Q_NUM_PAT}\\s*[.)：:])`, 'i');
+const Q_HEAD_RE = new RegExp(`^[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*(${Q_NUM_PAT})\\s*[.)：:](?:\\*\\*)?[ \\t]*([\\s\\S]*)`, 'i');
+const MAX_Q_LEN = 180;
+
+export function lintQA(text) {
+  const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const issues = [];
+  const blocks = clean.split(Q_SPLIT_RE).filter(Boolean);
+  let qCount = 0;
+
+  for (const raw of blocks) {
+    const m = raw.match(Q_HEAD_RE);
+    if (!m) continue;
+    qCount += 1;
+    const num = m[1].replace(/\s+/g, '');
+    // '답 :' 또는 다음 섹션 제목('#') 이전의 질문 본문만 추출
+    const qBody = m[2]
+      .split(/(?:^|\n)[ \t]*(?:(?:[-*][ \t]+)?(?:\*\*)?(?:답|답변|A)\s*[：:]|#{1,6}[ \t]+)/i)[0]
+      .trim();
+    const label = `문 ${num}`;
+    if (!qBody) {
+      issues.push(`${label}: 질문 본문이 비어 있습니다 — 구체적인 질문 내용을 작성하세요.`);
+      continue;
+    }
+    // 따옴표 안의 인용 원문은 묶음·유도·감정·출처 검사에서 제외해 오탐과 자기출처 우회를 막는다
+    const unquoted = qBody.replace(ALL_QUOTES_RE, ' "" ');
+
+    // 1. 묶음 질문 검사 (반각 ? 및 전각 ？ 합산 2개 이상)
+    const qMarks = (unquoted.match(/[?？]/g) || []).length;
+    if (qMarks >= 2) {
+      issues.push(`${label}: 묶음 질문 의심 (물음표 ${qMarks}개) — 한 문항에 하나의 사실만 묻도록 분리하세요.`);
+    }
+    // 2. 유도·평가형 질문 검사 (전제형은 원문 우선 검사, 종결형은 중립 인정·부인 구간 제외 후 검사)
+    const premiseLead = unquoted.match(PREMISE_LEADING_RE);
+    const endingLead = premiseLead ? null : unquoted.replace(NEUTRAL_ADMIT_DENY_SPAN_RE, ' ').match(ENDING_LEADING_RE);
+    const lead = premiseLead || endingLead;
+    if (lead) {
+      issues.push(`${label}: 유도·평가형 표현("${lead[0]}") — 결론을 전제하지 말고 사실·경위를 중립적으로 물으세요.`);
+    }
+    // 3. 감정·묘사 강요 검사
+    const emo = unquoted.match(EMOTION_RE);
+    if (emo) {
+      issues.push(`${label}: 주관적 감정·묘사 유도("${emo[0]}") — 객관적 행위·발언·후속 영향 위주로 고치세요.`);
+    }
+    // 4. 인용 발언에 출처 누락 검사 (반드시 인용문 바깥에서 출처 확인)
+    if ((DOUBLE_QUOTE_RE.test(qBody) || SINGLE_SPEECH_QUOTE_RE.test(qBody)) && !SOURCE_RE.test(unquoted)) {
+      issues.push(`${label}: 따옴표 인용 발언에 출처 자료명이 빠져 있음 — "신고서에 따르면", "녹취록에 따르면" 등 출처를 명시하세요.`);
+    }
+    // 5. 과도한 문항 길이 검사 (qa-rules.md 기준 180자)
+    if (qBody.length > MAX_Q_LEN) {
+      issues.push(`${label}: 문항이 너무 김 (${qBody.length}자, 권장 ${MAX_Q_LEN}자 이내) — 사실 제시와 질문을 짧게 나누세요.`);
+    }
+  }
+
+  if (qCount === 0) {
+    issues.push('문항 형식("문 1.", "질문 1." 등)을 찾지 못했습니다.');
+  } else if (qCount > 30) {
+    issues.push(`전체 문항 수가 많음 (${qCount}개) — 핵심 쟁점 중심으로 12~25개 내외로 압축을 권장합니다.`);
+  }
+  return { count: qCount, issues };
+}
+
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun()) {
+  if (process.argv.length > 3) {
+    console.error('오류: 파일 경로는 최대 1개만 지정할 수 있습니다. 사용법: node lint_qa.mjs [질문지_파일.md]');
+    process.exit(2);
+  }
+  const arg = process.argv[2];
+  if (arg === '-h' || arg === '--help') {
+    console.log('사용법: node lint_qa.mjs <질문지_파일.md>  또는  cat draft.md | node lint_qa.mjs');
+    process.exit(0);
+  }
+  if (!arg && tty.isatty(0)) {
+    console.error('질문지 파일 경로를 지정하거나 표준 입력(파이프)으로 텍스트를 전달해 주세요.');
+    process.exit(2);
+  }
+  let input;
+  try {
+    input = arg ? fs.readFileSync(arg, 'utf8') : fs.readFileSync(0, 'utf8');
+  } catch (err) {
+    console.error(`파일을 읽지 못했습니다: ${err.message}`);
+    process.exit(2);
+  }
+  const res = lintQA(input);
+  console.log(`점검 완료: 총 ${res.count}개 문항, 지적 ${res.issues.length}건`);
+  if (res.issues.length) {
+    for (const item of res.issues) console.log(`- ${item}`);
+    process.exitCode = 1;
+  } else {
+    console.log('[OK] 5대 문항 품질 기준을 모두 통과했습니다.');
+  }
+}
