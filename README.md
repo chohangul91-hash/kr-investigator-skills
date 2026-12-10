@@ -1,46 +1,63 @@
 # kr-investigator-skills
 
-공공기관 감사실, 인권센터, 윤리·고충처리위원회, 기업 윤리경영·노무 조사 실무자를 위한 **한국어 조사·감사 AI 스킬셋**입니다.
+**지어내는 AI는 조사 보고서에 쓸 수 없습니다.**
 
-단순 프롬프트 모음이 아니라 **① 초기 쟁점 분석 → ② 문답조서 설계·린터 → ③ 진술 대조표 & 조사관 결론 체크포인트 → ④ 줄 단위 색인·로컬 규정 BM25 검증**까지 실제 조사 실무 파이프라인을 표준 에이전트 스킬(`SKILL.md`)과 무의존성 CLI 스크립트(Node.js · Python 표준 라이브러리)로 정리했습니다.
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
+![Version](https://img.shields.io/badge/release-v0.1.0-green.svg)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
-## 포함 스킬 (4종)
+> 민감한 사건 기록과 진술서, 사내 규정집 사이에서 직접 조사 업무를 하는 현직 공공기관 조사관이 만들었습니다.
 
-| 스킬 | 포함 스크립트 · 레퍼런스 | 설명 |
-| :--- | :--- | :--- |
-| `skills/case-intake-analyzer` | `references/intake-schema.md` | 신고서·민원 초기 분석 및 고유 쟁점(`I1`, `I2`…) 구조화 |
-| `skills/statement-qa-designer` | `references/qa-rules.md`, `scripts/lint_qa.mjs` | 신고인·피신고인·참고인·서면 문답조서 설계 및 5대 문항 품질 자동 점검 |
-| `skills/evidence-matrix-report` | `references/org-profile.example.md` | 진술 대조표 → 조사관 결론 방향 확정 체크포인트 → 조사결과보고서 작성 및 부분 재작성 |
-| `skills/investigation-guardrail` | `scripts/index_sentences.mjs`, `scripts/search_regs.py` | `[S001]` 원문 줄 색인 부여·제거 및 한국어 Bigram BM25 로컬 규정 검색·인용 검증 |
+조사·감사 실무에 AI를 써보려 하면 두 곳에서 막힙니다. 개인정보와 사건 기록은 외부 클라우드 AI에 올릴 수 없고, 내 PC 로컬 AI에 맡기면 없는 사실을 지어내거나 존재하지 않는 사내 규정 조항을 태연히 인용합니다.
 
-## 권장 실행 순서
+`kr-investigator-skills`는 이 두 문제를 줄이기 위해 만든 **한국어 조사·감사 AI 스킬 4종과 오프라인 자동 검증 도구**입니다. 외부 패키지 설치 없이 Node.js와 Python 기본 기능만으로 인터넷 없는 폐쇄망 PC에서도 바로 돌아갑니다.
+
+> 쓸모 있었다면 GitHub ⭐ 하나 눌러주세요. 다른 조사·감사 실무자가 이 도구를 찾는 데 도움이 됩니다.
+
+**목차**: [4단계 흐름](#4단계-흐름) · [포함 스킬](#포함-스킬) · [설치 및 사용](#설치-및-사용) · [가상사건으로 체험하기](#가상사건으로-체험하기) · [자주 묻는 질문](#자주-묻는-질문) · [보안 원칙](#보안-원칙-및-라이선스)
+
+## 4단계 흐름
+
+AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대로 끊어서 일하고, **결론을 내리기 전에는 반드시 멈춰서 조사관에게 묻습니다.**
 
 ```text
-[초안 전] investigation-guardrail (원문 줄 색인 부여 · 관련 규정 검색)
+[작업 전] 원문 줄 번호([S001]) 붙이기 · 사내 규정에서 관련 조문만 뽑기
    ↓
-① case-intake-analyzer       (신고서 초기 분석, [I1]·[I2]… 쟁점 ID 부여)
+1. 초기 정리        신고서에서 당사자 관계·시간순 경과·쟁점([I1], [I2]…) 정리
    ↓
-② statement-qa-designer      (대상자별 문답조서 설계 + lint_qa.mjs 5대 품질 점검)
+2. 문답조서 작성    대상자별 질문 초안 작성 → 유도·묶음·출처 누락 질문 코드로 자동 차단
    ↓
-③ evidence-matrix-report     (진술 대조표 → 조사관 결론 체크포인트 → 보고서 작성)
+3. 보고서 작성      진술·증거 대조표 작성 → [필수 멈춤: 조사관 판단 확인] → 보고서 초안 완성
    ↓
-[제출 전] investigation-guardrail (인용 조문 실존 검증 · [S###] 색인 일괄 제거)
+[제출 전] 초안 속 사내 규정 조항 실존 여부 자동 대조 · [S001] 번호 일괄 제거
 ```
 
-## 설치 및 사용 방법
+## 포함 스킬
 
-### Claude Code / Codex / Gemini 에이전트 환경
-사용하려는 스킬 폴더(`skills/<스킬명>`)를 각 도구의 스킬 디렉터리에 복사합니다.
+| 스킬 | 하는 일 | 함께 들어 있는 것 |
+| :--- | :--- | :--- |
+| `skills/case-intake-analyzer` | 두서없는 신고서·민원에서 쟁점(`I1`, `I2`…)과 시효·관할 점검 정리 | `references/intake-schema.md` |
+| `skills/statement-qa-designer` | 신고인·피신고인·참고인·서면 질문지 설계 및 5대 품질 자동 점검 | `references/qa-rules.md`, `scripts/lint_qa.mjs` |
+| `skills/evidence-matrix-report` | 진술 대조표 → 조사관 결론 체크포인트 → 보고서 작성 및 부분 재작성 | `references/org-profile.example.md` |
+| `skills/investigation-guardrail` | 원문 줄 번호 부여·제거 및 로컬 사내 규정 검색·조문 실존 검증 | `scripts/index_sentences.mjs`, `scripts/search_regs.py` |
 
-- **Claude Code**: `~/.claude/skills/` (전역) 또는 프로젝트 루트의 `.claude/skills/`
-- **Codex**: `~/.codex/skills/`
-- **Gemini**: 사용 중인 에이전트/CLI의 스킬 디렉터리에 `skills/<스킬명>` 복사
+## 설치 및 사용
 
-### 로컬 LLM (Ollama 등 폐쇄망 환경)
-실제 사건 기록을 다룰 때는 외부 클라우드 대신 로컬 환경에서 `SKILL.md` 본문(필요 시 해당 스킬의 `references/` 문서 포함)을 시스템 프롬프트(또는 Ollama `Modelfile`의 `SYSTEM` 지시문)에 넣고, 동봉된 CLI 스크립트를 전·후처리로 실행합니다.
+`npm install`, `pip install` 없이 폴더 복사만으로 바로 씁니다. (Node.js 18+, Python 3.8+)
 
-### 가상사건으로 바로 체험하기
-`examples/synthetic-case/`에는 사실관계가 일부 어긋나도록 의도적으로 설계한 가상사건 샘플(`01_신고서.md`, `02_진술요지_및_증거.md`)이 들어 있습니다. 아래와 같이 요청하면 1단계 진술 대조표와 2단계 체크포인트에서 멈추는 흐름을 확인할 수 있습니다.
+- **Claude Code**: `skills/<스킬명>`을 `~/.claude/skills/` 또는 프로젝트의 `.claude/skills/`에 복사
+- **Codex**: `skills/<스킬명>`을 `~/.codex/skills/`에 복사
+- **Gemini**: 사용 중인 에이전트·CLI의 스킬 디렉터리에 복사
+- **로컬 LLM (Ollama 등 폐쇄망)**: `SKILL.md` 본문(필요 시 `references/` 포함)을 시스템 프롬프트에 넣고, 동봉 스크립트를 전·후처리로 실행
+
+```bash
+# 가상사건 샘플과 엣지케이스 5단계 자동 검증 (Windows는 Git Bash 또는 WSL)
+./tests/run_tests.sh
+```
+
+## 가상사건으로 체험하기
+
+`examples/synthetic-case/`에 진술이 일부 엇갈리도록 의도적으로 만든 가상사건 샘플(`01_신고서.md`, `02_진술요지_및_증거.md`)과 가상 규정(`examples/sample-regulation.md`)이 들어 있습니다. 아래처럼 요청해 보세요.
 
 > `examples/synthetic-case/01_신고서.md`, `examples/synthetic-case/02_진술요지_및_증거.md`, `examples/sample-regulation.md`를 바탕으로 `evidence-matrix-report` 스킬에 따라 1단계(사건 개요·진술 대조표)와 2단계 체크포인트까지 작성해 줘.
 
@@ -61,22 +78,21 @@
 
 </details>
 
-## 빠른 검증 (자동 테스트)
+## 자주 묻는 질문
 
-외부 패키지(`npm install`, `pip install`) 없이 Node.js(18+)와 Python 3.8+만으로 모든 스크립트와 엣지케이스를 검증할 수 있습니다. (Windows에서는 Git Bash 또는 WSL에서 실행하세요.)
+**Q. 인터넷이 완전히 막힌 폐쇄망 PC에서도 되나요?**  
+됩니다. 모든 검증 스크립트는 외부 통신 코드가 없고 외부 패키지 설치도 필요 없습니다. Ollama 같은 로컬 모델과 함께 오프라인에서 그대로 쓰면 됩니다.
 
-```bash
-./tests/run_tests.sh
-```
+**Q. 실제 사건 기록을 외부 AI(ChatGPT·Claude 등)에 올려도 되나요?**  
+안 됩니다. 개인정보와 미공개 사건 기록은 반드시 내 PC 로컬 AI 또는 기관이 승인한 폐쇄형 환경에서만 처리해야 합니다. 자세한 기준은 `SECURITY.md`를 참고하세요.
 
-- **가상사건 샘플**: `examples/synthetic-case/01_신고서.md`, `02_진술요지_및_증거.md`
-- **가상 규정 샘플**: `examples/sample-regulation.md`
-- **기관별 커스터마이징**: `skills/evidence-matrix-report/references/org-profile.example.md`를 소속 기관 규정에 맞게 수정해 함께 첨부하세요.
+**Q. 우리 기관 양식과 규정에 맞게 바꿀 수 있나요?**  
+`skills/evidence-matrix-report/references/org-profile.example.md`를 복사해 소속 기관명, 보고서 명칭, 조치 기준, 문체를 채워 함께 첨부하면 됩니다.
 
-## 보안 원칙
+**Q. AI가 사실관계를 잘못 판단하면 어떡하나요?**  
+이 도구는 조사관을 대신해 결론을 내리지 않습니다. 대조표 작성 후 반드시 멈춰 조사관의 판단 방향을 확인받고, 인용된 사내 규정 조항의 실존 여부와 원문 줄 번호(`[S001]`)를 남겨 사람이 빠르게 검증할 수 있게 돕습니다.
 
-자세한 내용은 `SECURITY.md`를 참고하세요. **실제 사건 자료와 개인정보가 포함된 문서는 외부 클라우드 LLM에 업로드하지 말고, 반드시 Ollama 등 로컬 LLM 또는 기관 승인 폐쇄형 환경에서 사용해야 합니다.**
+## 보안 원칙 및 라이선스
 
-## 라이선스
-
-MIT License
+- 보안 정책 및 취약점 제보: [`SECURITY.md`](SECURITY.md)
+- 라이선스: [`MIT License`](LICENSE)
