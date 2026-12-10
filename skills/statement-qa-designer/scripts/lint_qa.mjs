@@ -7,16 +7,21 @@ import tty from 'node:tty';
 import { fileURLToPath } from 'node:url';
 
 // 잘못·부당함 등 결론을 전제하는 표현은 인정·부인 병기 여부와 무관하게 원문에서 먼저 차단한다
-const PREMISE_LEADING_RE = /(잘못(?:을)?\s*인정|잘못(?:했|한\s*것)|부당하(?:게|지\s*않)|심각한\s*문제|당연히|명백히|부적절하지\s*않)/;
+const PREMISE_LEADING_RE = /(잘못(?:을)?\s*인정|잘못(?:했|한\s*것)|부당하(?:게|지\s*않)|심각한\s*문제|당연히|명백히|부적절하지\s*않|갑질|가해\s*행위|비위\s*(?:행위|사실))/;
 // 종결 어미 기반 유도 표현은 중립적 인정·부인 병기 구간을 제외한 뒤 검사한다
-const ENDING_LEADING_RE = /(인정하(?:시|십니)?(?:죠|지요|나요|잖아요)|(?:맞|않|아니)(?:죠|지요|잖아요)|한\s*것이\s*맞(?:습니까|나요|죠))/;
+const ENDING_LEADING_RE = /(인정하(?:시|십니)?(?:죠|지요|나요|잖아요)|(?:맞|않|아니)(?:죠|지요|잖아요)|(?:셨|었|았|했|였)잖아요|한\s*것이\s*맞(?:습니까|나요|죠)|지\s*않(?:았|으셨)(?:습니까|나요|죠)|아니(?:었)?습니까|아닙니까|아닌가요)/;
+// 의문사가 둘 이상이면 한 문항에 사실 여러 개를 묻는 묶음 질문으로 본다(물음표가 하나여도)
+const INTERROGATIVE_RE = /언제|어디|누구|무엇|왜|어떻게|몇\s*(?:시|명|번|회)/g;
+const FORMAT_PREFIX_RE = /^[ \t]*(?:[-*][ \t]+|#{1,6}[ \t]+|\*\*)/;
+const ANSWER_LINE_RE = /(?:^|\n)[ \t]*(?:답|답변|A)\s*[：:]/i;
 const NEUTRAL_ADMIT_DENY_SPAN_RE = /(?:인정하(?:시|십니|십)?(?:까|ㅂ니까|나요)?[\s,·/]+(?:또는\s*|아니면\s*)?부인하(?:시|십니|십)?(?:까|ㅂ니까|나요)?|부인하(?:시|십니|십)?(?:까|ㅂ니까|나요)?[\s,·/]+(?:또는\s*|아니면\s*)?인정하(?:시|십니|십)?(?:까|ㅂ니까|나요)?)/g;
-const EMOTION_RE = /(기분이\s*어땠|심정이\s*어땠|생생하게\s*묘사|표정이\s*얼마나|얼마나\s*화|마음이\s*어땠|느낌을\s*자세히)/;
+const EMOTION_RE = /(기분이\s*어땠|심정이\s*어땠|생생하게\s*묘사|표정이\s*얼마나|얼마나\s*화|마음이\s*어땠|느낌을\s*자세히|(?:기분|심정|감정|느낌|마음)\s*(?:은|는|이|가)?\s*(?:어떠|어땠|어떻)|얼마나\s*(?:무서|두려|힘들|괴로|억울|불쾌|수치))/;
 const DOUBLE_QUOTE_RE = /["“][^"”]{2,}["”]/;
 // 작은따옴표 인용 발언('당장 나가라'라고 했습니까?)은 조직명('운영지원팀')과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
 const SINGLE_SPEECH_QUOTE_RE = /['‘][^'’]{2,}['’]\s*(?:이?라고|라는|고\s*(?:말|발언|소리|폭언|지시|했|하였))/;
 const ALL_QUOTES_RE = /["“][^"”]*["”]|['‘][^'’]*['’]/g;
-const SOURCE_RE = /(?:(?:신고서|진술서|문답조서|녹취록?|메신저|문자|카카오톡|이메일|공문|회의록|캡처|영상|사진|제출된|첨부\s*\d*|조사\s*자료|관련\s*기록|참고인\s*진술)(?:에\s*(?:따르면|의하면|기재된|확인|첨부된)?|에서|상|을|를)?|진술(?:에\s*(?:따르면|의하면)|에서)|자료(?:에\s*(?:따르면|의하면)|를\s*보면))/;
+// 자료 이름만 있으면 출처로 보지 않는다("메신저로 보낸"은 수단이지 출처가 아님). 「~에 따르면」 같은 출처 표현이 함께 있어야 한다
+const SOURCE_RE = /(?:신고서|진술서|문답조서|녹취록?|메신저|문자|카카오톡|이메일|공문|회의록|캡처|영상|사진|첨부\s*\d*|조사\s*자료|관련\s*기록|진술|자료)\s*(?:에\s*(?:따르면|의하면|기재된|기재되어|적힌|나온|첨부된)|에서\s*(?:확인|보면|나온)|[을를]\s*보면|상(?:\s|으로))|제출된\s*\S+/;
 const Q_NUM_PAT = String.raw`\d+(?:\s*[-–의]\s*\d+)?`;
 const Q_SPLIT_RE = new RegExp(`\\n(?=[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*${Q_NUM_PAT}\\s*[.)：:])`, 'i');
 const Q_HEAD_RE = new RegExp(`^[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*(${Q_NUM_PAT})\\s*[.)：:](?:\\*\\*)?[ \\t]*([\\s\\S]*)`, 'i');
@@ -27,12 +32,21 @@ export function lintQA(text) {
   const issues = [];
   const blocks = clean.split(Q_SPLIT_RE).filter(Boolean);
   let qCount = 0;
+  const seenNums = new Set();
 
   for (const raw of blocks) {
     const m = raw.match(Q_HEAD_RE);
     if (!m) continue;
     qCount += 1;
     const num = m[1].replace(/\s+/g, '');
+    if (seenNums.has(num)) issues.push(`문 ${num}: 문항 번호 중복. 번호를 다시 매기세요.`);
+    seenNums.add(num);
+    if (FORMAT_PREFIX_RE.test(raw.replace(/^\n+/, ''))) {
+      issues.push(`문 ${num}: 문항 앞 서식(굵게·글머리·제목). 줄 맨 앞은 "문 ${num}." 으로 시작하세요.`);
+    }
+    if (!ANSWER_LINE_RE.test(m[2])) {
+      issues.push(`문 ${num}: 다음 줄에 "답 :" 이 없음. 문항마다 답란을 두세요.`);
+    }
     // '답 :' 또는 다음 섹션 제목('#') 이전의 질문 본문만 추출
     const qBody = m[2]
       .split(/(?:^|\n)[ \t]*(?:(?:[-*][ \t]+)?(?:\*\*)?(?:답|답변|A)\s*[：:]|#{1,6}[ \t]+)/i)[0]
@@ -45,10 +59,13 @@ export function lintQA(text) {
     // 따옴표 안의 인용 원문은 묶음·유도·감정·출처 검사에서 제외해 오탐과 자기출처 우회를 막는다
     const unquoted = qBody.replace(ALL_QUOTES_RE, ' "" ');
 
-    // 1. 묶음 질문 검사 (반각 ? 및 전각 ？ 합산 2개 이상)
+    // 1. 묶음 질문 검사 (반각 ? 및 전각 ？ 합산 2개 이상 또는 의문사 2종 이상)
     const qMarks = (unquoted.match(/[?？]/g) || []).length;
+    const asks = new Set((unquoted.match(INTERROGATIVE_RE) || []).map((w) => w.replace(/\s+/g, '')));
     if (qMarks >= 2) {
       issues.push(`${label}: 묶음 질문 의심 (물음표 ${qMarks}개) — 한 문항에 하나의 사실만 묻도록 분리하세요.`);
+    } else if (asks.size >= 2) {
+      issues.push(`${label}: 묶음 질문 의심 (의문사 ${[...asks].join('·')}). 한 문항에 하나의 사실만 묻도록 분리하세요.`);
     }
     // 2. 유도·평가형 질문 검사 (전제형은 원문 우선 검사, 종결형은 중립 인정·부인 구간 제외 후 검사)
     const premiseLead = unquoted.match(PREMISE_LEADING_RE);

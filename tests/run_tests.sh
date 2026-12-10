@@ -114,6 +114,44 @@ grep -q '문 3: 따옴표 인용 발언에 출처' "$TMP/last_out.txt"
 grep -q '문 4: 질문 본문이 비어 있습니다' "$TMP/last_out.txt"
 grep -q '문 5-1: 유도·평가형' "$TMP/last_out.txt"
 
+# 리뷰 실측 미탐 사례: 의문사 묶음, ~잖아요, 부정 의문, 수단 명사 출처 위장, 감정어, 서식·답란·번호 중복, 결론 전제어 (exit 1)
+cat << 'EOF' > "$TMP/qa_review_bad.md"
+문 1. 언제, 어디서, 누구에게 그런 말을 했고 왜 그랬습니까?
+답 :
+문 2. 회의에서 폭언하셨잖아요?
+답 :
+문 3. 그날 신고인에게 고성을 지르지 않았습니까?
+답 :
+문 4. 당시 메신저로 "세차해 놔"라고 보낸 사실이 있습니까?
+답 :
+문 5. 그때 기분은 어떠셨습니까?
+답 :
+문 6. 얼마나 무서웠습니까?
+답 :
+**문 7.** 회의에 참석하였습니까?
+문 7. 출장 일정을 알고 있었습니까?
+답 :
+문 8. 피신고인의 갑질 행위가 시작된 시점은 언제입니까?
+답 :
+EOF
+assert_exit 1 "$NODE_BIN" "$LINT_JS" "$TMP/qa_review_bad.md"
+for want in '문 1: 묶음 질문' '문 2: 유도·평가형' '문 3: 유도·평가형' '문 4: 따옴표 인용 발언에 출처' '문 5: 주관적 감정' '문 6: 주관적 감정' '문 7: 문항 앞 서식' '문 7: 다음 줄에 "답 :"' '문 7: 문항 번호 중복' '문 8: 유도·평가형'; do
+  grep -qF "$want" "$TMP/last_out.txt" || { echo "FAIL: 미탐 회귀: $want" >&2; exit 1; }
+done
+
+# 중립 문항(몇 명·어떤 표현·인정 부인 병기·녹취록에서 확인)은 거짓 경보 없이 통과 (exit 0)
+cat << 'EOF' > "$TMP/qa_review_good.md"
+문 1. 당시 회의에서 신고인에게 구체적으로 어떤 표현을 사용하였습니까?
+답 :
+문 2. 신고 내용을 인정하십니까, 부인하십니까?
+답 :
+문 3. 회의 참석자는 몇 명이었습니까?
+답 :
+문 4. 녹취록에서 확인되는 "그만둬라"는 발언을 들은 사실이 있습니까?
+답 :
+EOF
+assert_exit 0 "$NODE_BIN" "$LINT_JS" "$TMP/qa_review_good.md"
+
 echo "[5/5] 로컬 규정 BM25 검색 및 조문 검증·교차참조·가지조문 테스트"
 SEARCH_OUT=$("$PY_BIN" "$REGS_PY" search "$SAMPLE_REG" "직장 내 괴롭힘 폭언 징계" -k 2)
 echo "$SEARCH_OUT" | head -n 1 | grep -q '제5조'
@@ -142,6 +180,25 @@ assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$TMP/md_reg.md" "$TMP/md_ok.md"
 printf '제99조 및 제98조를 적용한다.\n' > "$TMP/md_fake.md"
 assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$TMP/md_reg.md" "$TMP/md_fake.md"
 grep -q '\[WARN\] 등록 규정에 없는 조문: 제99조, 제98조' "$TMP/last_out.txt"
+
+# 리뷰 실측 거짓 통과 사례: 다른 규정·목록 밖 법령은 [OK] 가 아니라 확인 필요 (exit 1)
+printf '인사규정 제5조와 취업규칙 제18조, 지방자치법 제5조에 따라 처리한다.\n' > "$TMP/other_reg.md"
+assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/other_reg.md"
+grep -q '\[CHECK\].*인사규정 제5조' "$TMP/last_out.txt"
+grep -q '\[CHECK\].*지방자치법 제5조' "$TMP/last_out.txt"
+if grep -q '\[OK\]' "$TMP/last_out.txt"; then echo "FAIL: 다른 규정 인용이 [OK] 로 통과" >&2; exit 1; fi
+
+# 연속 인용·동법 시행령은 외부 법령으로 이어받음 (exit 0), 조문 제목 불일치는 확인 필요 (exit 1)
+printf '근로기준법 제76조의2 및 제76조의3, 동법 시행령 제5조를 본다.\n' > "$TMP/cont_law.md"
+assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/cont_law.md"
+grep -q '근로기준법 제76조의3' "$TMP/last_out.txt"
+printf '제5조(징계 기준)에 따라 요구한다.\n' > "$TMP/title_bad.md"
+assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/title_bad.md"
+grep -q '조문 제목 불일치' "$TMP/last_out.txt"
+
+# 법제처 형식(조 제목과 본문이 한 줄)도 조문으로 인식
+printf '제1조(목적) 이 규정은 복무 기준을 정한다.\n제3조(금지) 직원은 폭언을 하여서는 아니 된다.\n' > "$TMP/sameline_reg.md"
+"$PY_BIN" "$REGS_PY" search "$TMP/sameline_reg.md" "폭언" -k 1 | head -n 1 | grep -q '제3조(금지)'
 
 # 조문 0개 파일은 종료 코드 2
 printf '조문 형식이 전혀 없는 문서입니다.\n' > "$TMP/empty_reg.md"

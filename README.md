@@ -3,7 +3,7 @@
 **지어내는 AI는 조사 보고서에 쓸 수 없습니다.**
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
-![Version](https://img.shields.io/badge/release-v0.1.0-green.svg)
+![Version](https://img.shields.io/badge/release-v0.1.1-green.svg)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
 > 민감한 사건 기록과 진술서, 사내 규정집 사이에서 직접 조사 업무를 하는 현직 공공기관 조사관이 만들었습니다.
@@ -25,11 +25,11 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
    ↓
 1. 초기 정리        신고서에서 당사자 관계·시간순 경과·쟁점([I1], [I2]…) 정리
    ↓
-2. 문답조서 작성    대상자별 질문 초안 작성 → 유도·묶음·출처 누락 질문 코드로 자동 차단
+2. 문답조서 작성    대상자별 질문 초안 작성 → 유도·묶음·출처 누락·서식 오류 자동 점검
    ↓
 3. 보고서 작성      진술·증거 대조표 작성 → [필수 멈춤: 조사관 판단 확인] → 보고서 초안 완성
    ↓
-[제출 전] 초안 속 사내 규정 조항 실존 여부 자동 대조 · [S001] 번호 일괄 제거
+[제출 전] 초안 속 사내 규정 조항 실존·제목 일치 여부 자동 대조 · [S001] 번호 일괄 제거
 ```
 
 ## 포함 스킬
@@ -45,10 +45,8 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
 
 `npm install`, `pip install` 없이 폴더 복사만으로 바로 씁니다. (Node.js 18+, Python 3.8+)
 
-- **Claude Code**: `skills/<스킬명>`을 `~/.claude/skills/` 또는 프로젝트의 `.claude/skills/`에 복사
-- **Codex**: `skills/<스킬명>`을 `~/.codex/skills/`에 복사
-- **Gemini**: 사용 중인 에이전트·CLI의 스킬 디렉터리에 복사
-- **로컬 LLM (Ollama 등 폐쇄망)**: `SKILL.md` 본문(필요 시 `references/` 포함)을 시스템 프롬프트에 넣고, 동봉 스크립트를 전·후처리로 실행
+- **로컬 LLM (Ollama 등 폐쇄망 — 실제 사건 처리 권장)**: `SKILL.md` 본문(필요 시 `references/` 포함)을 시스템 프롬프트에 넣고, 동봉 스크립트를 전·후처리로 실행
+- **Claude Code / Codex / Gemini (가상사건 체험·로컬 모델 연결 시)**: `skills/<스킬명>`을 각 에이전트의 스킬 디렉터리(`~/.claude/skills/`, `~/.codex/skills/` 등)에 복사 *(실제 사건 기록은 외부 클라우드 전송 금지 — `SECURITY.md` 참고)*
 
 ```bash
 # 가상사건 샘플과 엣지케이스 5단계 자동 검증 (Windows는 Git Bash 또는 WSL)
