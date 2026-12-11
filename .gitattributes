@@ -1,0 +1,5 @@
+# 텍스트 파일은 어느 OS에서 받아도 LF로 둔다.
+# Windows(core.autocrlf=true)에서 tests/run_tests.sh 가 CRLF로 바뀌면 Git Bash 실행이 깨지고,
+# 예시 원문이 CRLF가 되면 색인 왕복(index → strip, 출력은 LF) 비교가 실패한다.
+* text=auto eol=lf
+*.png binary

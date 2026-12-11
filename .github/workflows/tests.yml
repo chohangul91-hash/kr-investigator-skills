@@ -1,0 +1,60 @@
+# 모든 변경에서 tests/run_tests.sh 를 Ubuntu·Windows(Git Bash), 최소 지원 버전·최신 버전으로 실행한다.
+# 저장소 코드는 외부 패키지를 쓰지 않으며, 이 워크플로도 Node·Python 설치 외에는 아무것도 내려받지 않는다.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · Node ${{ matrix.node }} · Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # README 최소 지원 버전(Node 18, Python 3.8). ubuntu-latest(26.04)에는 Python 3.8 빌드가 없어 24.04 사용
+          - { os: ubuntu-24.04, node: '18', python: '3.8' }
+          - { os: windows-latest, node: '18', python: '3.8' }
+          # 최신 버전
+          - { os: ubuntu-latest, node: 'lts/*', python: '3.x' }
+          - { os: windows-latest, node: 'lts/*', python: '3.x' }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      - id: py
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: 버전 확인
+        shell: bash
+        run: |
+          node --version
+          "${{ steps.py.outputs.python-path }}" --version
+
+      - name: 회귀 테스트 (tests/run_tests.sh)
+        shell: bash
+        env:
+          NODE_BIN: node
+          PY_BIN: ${{ steps.py.outputs.python-path }}
+        run: ./tests/run_tests.sh
+
+      - name: 저장소에 __pycache__ · .pyc 가 남지 않았는지 확인
+        shell: bash
+        run: |
+          left="$(find . -name '__pycache__' -o -name '*.pyc')"
+          if [ -n "$left" ]; then echo "$left"; exit 1; fi

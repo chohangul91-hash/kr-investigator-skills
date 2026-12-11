@@ -77,9 +77,10 @@ TITLE_AFTER_RE = re.compile(r'[ \t]*' + TITLE_PAT)
 
 
 def configure_stdio():
+    # Windows 에서도 UTF-8 · LF 로 출력한다(Node 스크립트와 같은 형식, 줄 끝 \r 로 결과 비교가 깨지지 않게)
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding='utf-8', errors='replace')
+            stream.reconfigure(encoding='utf-8', errors='replace', newline='\n')
         except Exception:
             pass
 
