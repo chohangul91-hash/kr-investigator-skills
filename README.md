@@ -3,7 +3,7 @@
 **지어내는 AI는 조사 보고서에 쓸 수 없습니다.**
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
-![Version](https://img.shields.io/badge/release-v0.1.2-green.svg)
+![Version](https://img.shields.io/badge/release-v0.2.0-green.svg)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 [![tests](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml/badge.svg)](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml)
 
