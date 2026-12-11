@@ -22,7 +22,7 @@
 AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대로 끊어서 일하고, **결론을 내리기 전에는 반드시 멈춰서 조사관에게 묻습니다.**
 
 ```text
-[작업 전] 원문 줄 번호([S001]) 붙이기 · 사내 규정에서 관련 조문만 뽑기
+[작업 전] 투입 전 검사(미리 들어 있는 번호·AI 지시문 의심 줄·인코딩) · 원문 줄 번호([신고-S001]) 붙이기 · 사내 규정에서 관련 조문만 뽑기
    ↓
 1. 초기 정리        신고서에서 당사자 관계·시간순 경과·쟁점([I1], [I2]…) 정리
    ↓
@@ -40,7 +40,7 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
 | `skills/case-intake-analyzer` | 두서없는 신고서·민원에서 쟁점(`I1`, `I2`…)과 시효·관할 점검 정리 | `references/intake-schema.md` |
 | `skills/statement-qa-designer` | 신고인·피신고인·참고인·서면 질문지 설계 및 5대 품질 자동 점검 | `references/qa-rules.md`, `scripts/lint_qa.mjs` |
 | `skills/evidence-matrix-report` | 진술 대조표 → 조사관 결론 체크포인트 → 보고서 작성 및 부분 재작성 | `references/org-profile.example.md` |
-| `skills/investigation-guardrail` | 원문 줄 번호 부여·제거 및 로컬 사내 규정 검색·조문 실존 검증 | `scripts/index_sentences.mjs`, `scripts/search_regs.py` |
+| `skills/investigation-guardrail` | 자료 투입 전 검사, 원문 줄 번호 부여·제거(위조 번호가 든 원본은 색인하지 않음) 및 로컬 사내 규정 검색·조문 실존 검증 | `scripts/preflight.mjs`, `scripts/index_sentences.mjs`, `scripts/search_regs.py` |
 
 ## 설치 및 사용
 

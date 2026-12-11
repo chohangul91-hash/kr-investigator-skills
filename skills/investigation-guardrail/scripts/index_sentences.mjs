@@ -1,14 +1,22 @@
 #!/usr/bin/env node
 // 원문 줄 단위 색인([S001]) 부여 및 최종 출력본 색인 제거 CLI (외부 패키지 없음, Node 18+)
 // 사용법:
-//   node index_sentences.mjs index [파일]
+//   node index_sentences.mjs index [--prefix 접두어] [--append] [파일]
 //   node index_sentences.mjs strip [파일]
+// index 는 원본에 [S…] 표식이 이미 있으면 색인하지 않고 멈춘다(근거 번호 위조 차단).
+// --append 는 이 도구로 색인한 파일에 줄을 더 붙일 때만 쓴다. --prefix 신고 → [신고-S001]
+// 종료 코드: 0 성공 · 1 원본에 표식이 있음(색인하지 않음) · 2 사용법·파일·인코딩 오류
 import fs from 'node:fs';
 import path from 'node:path';
 import tty from 'node:tty';
 import { fileURLToPath } from 'node:url';
 
-const CITE_TOKEN = String.raw`\[S\d+(?:[ \t]*[,~\-–][ \t]*S?\d+)*\]`;
+// 자료별 접두어: 영문·숫자·한글 1~10자. 숫자나 "S+숫자"로 시작할 수 없다(범위 표기 [S001-S003]과 구분)
+const PREFIX_PAT = String.raw`(?!S\d)[A-Za-z가-힣][A-Za-z0-9가-힣]{0,9}`;
+const PREFIX_RE = new RegExp(`^${PREFIX_PAT}$`);
+// [S001], [신고-S001], 목록 [S001, S003], 범위 [S001-S003] · [신고-S001~S003] · [신고-S003, 진술-S010]
+const CITE_TOKEN = String.raw`\[(?:${PREFIX_PAT}-)?S\d+(?:[ \t]*[,~\-–][ \t]*(?:${PREFIX_PAT}-)?S?\d+)*\]`;
+const ID_ELEMENT_RE = new RegExp(String.raw`(?:(${PREFIX_PAT})-)?S?(\d+)`, 'g');
 const EXISTING_LINE_CITE_RE = new RegExp(`^[ \\t]*${CITE_TOKEN}`);
 const LINE_CITE_RE = new RegExp(`^([ \\t]*)${CITE_TOKEN}[ \\t]?`, 'gm');
 const INLINE_CITE_RE = new RegExp(`[ \\t]*${CITE_TOKEN}`, 'g');
@@ -68,33 +76,125 @@ export function unclosedFenceLine(text) {
   return classifyLines(normalize(text).split('\n')).unclosedFenceLine;
 }
 
-export function indexSentences(text) {
-  const clean = normalize(text);
-  // 단일·목록·범위([S001-S003]) 표기 모두에서 최대 번호를 읽어 다음 번호부터 이어서 부여한다
-  let n = 0;
-  for (const blk of clean.matchAll(ANY_CITE_BLOCK_RE)) {
-    for (const numMatch of blk[0].matchAll(/\d+/g)) {
-      const val = Number(numMatch[0]);
-      if (val > n) n = val;
-    }
-  }
+export function isValidPrefix(prefix) {
+  return PREFIX_RE.test(String(prefix || ''));
+}
 
-  const lines = clean.split('\n');
+// 본문 줄의 종류: 'blank' · 'heading' · 'table' · 'break'(구분선) · 'cited'(줄 맨 앞에 표식) · 'text'(색인 대상)
+function bodyLineType(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return 'blank';
+  if (/^#{1,6}\s/.test(trimmed)) return 'heading';
+  if (/^\|/.test(trimmed)) return 'table';
+  if (THEMATIC_BREAK_RE.test(trimmed)) return 'break';
+  if (EXISTING_LINE_CITE_RE.test(line)) return 'cited';
+  return 'text';
+}
+
+// 표식 하나에 든 번호들: [신고-S001~S003] → 신고 1, 신고 3 (접두어가 생략된 번호는 앞 번호의 접두어를 따른다)
+function tokenIds(token) {
+  const ids = [];
+  let prefix = '';
+  for (const m of token.slice(1, -1).matchAll(ID_ELEMENT_RE)) {
+    if (m[1] !== undefined) prefix = m[1];
+    ids.push({ prefix, num: Number(m[2]) });
+  }
+  return ids;
+}
+
+// 줄마다 들어 있는 [S…] 표식(코드 블록·머리말 포함). line 은 1부터
+export function findIdMarkers(text) {
+  const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
-  return lines.map((line, idx) => {
-    if (kinds[idx] !== 'body') return line;
-    const trimmed = line.trim();
-    if (
-      !trimmed ||
-      /^#{1,6}\s/.test(trimmed) ||
-      /^\|/.test(trimmed) ||
-      THEMATIC_BREAK_RE.test(trimmed) ||
-      EXISTING_LINE_CITE_RE.test(line)
-    ) {
-      return line;
+  const found = [];
+  lines.forEach((line, idx) => {
+    const lead = line.match(/^[ \t]*/)[0].length;
+    for (const m of line.matchAll(ANY_CITE_BLOCK_RE)) {
+      found.push({ line: idx + 1, kind: kinds[idx], leading: m.index === lead, token: m[0], ids: tokenIds(m[0]) });
     }
+  });
+  return found;
+}
+
+function formatLines(nums) {
+  const uniq = [...new Set(nums)];
+  const head = uniq.slice(0, 10).join(', ');
+  return uniq.length > 10 ? `${head} 외 ${uniq.length - 10}줄` : head;
+}
+
+// 색인 전 점검. 문제가 있으면 사람이 읽을 사유 문자열, 없으면 ''
+//  - 기본: 원본에 표식이 하나라도 있으면 멈춘다(당사자가 써 넣은 번호를 근거 번호로 믿지 않게)
+//  - append: 본문의 기존 표식이 모두 같은 접두어이고, 줄 맨 앞 번호가 겹치지 않을 때만 이어 붙인다
+export function checkExistingIds(text, { prefix = '', append = false } = {}) {
+  const markers = findIdMarkers(text);
+  if (!append) {
+    if (!markers.length) return '';
+    return `원본에 색인 표식([S…])이 이미 있습니다: ${formatLines(markers.map((m) => m.line))}번째 줄. `
+      + '당사자가 미리 써 넣었거나 이미 색인한 파일일 수 있어 색인하지 않았습니다. 원본을 확인하세요'
+      + '(이 도구로 색인한 파일에 줄을 더 붙일 때만 --append).';
+  }
+  const body = markers.filter((m) => m.kind === 'body');
+  const foreign = body.filter((m) => m.ids.some((id) => id.prefix !== prefix));
+  if (foreign.length) {
+    const want = prefix ? `접두어 "${prefix}"` : '접두어 없음';
+    return `기존 표식의 접두어가 지정한 값(${want})과 다릅니다: ${formatLines(foreign.map((m) => m.line))}번째 줄. `
+      + '다른 자료의 색인본이거나 접두어를 잘못 지정했습니다.';
+  }
+  const seen = new Map();
+  const dup = [];
+  for (const m of body) {
+    if (!m.leading || m.ids.length !== 1) continue;
+    const key = m.ids[0].num;
+    if (seen.has(key)) dup.push(seen.get(key), m.line);
+    else seen.set(key, m.line);
+  }
+  if (dup.length) {
+    return `같은 번호의 표식이 여러 줄에 있습니다: ${formatLines(dup.sort((a, b) => a - b))}번째 줄. `
+      + '위조되었거나 손으로 고친 색인본일 수 있어 색인하지 않았습니다.';
+  }
+  return '';
+}
+
+// 줄 종류별 개수(투입 전 검사용). lines 는 끝 줄바꿈 뒤 빈 줄을 세지 않는다
+export function lineStats(text) {
+  const clean = normalize(text);
+  const lines = clean.split('\n');
+  if (clean.endsWith('\n')) lines.pop();
+  const { kinds, unclosedFenceLine: openFence } = classifyLines(lines);
+  const stats = { lines: lines.length, indexable: 0, table: 0, heading: 0, front: 0, fence: 0, unclosedFenceLine: openFence };
+  lines.forEach((line, idx) => {
+    if (kinds[idx] === 'front') stats.front += 1;
+    else if (kinds[idx] === 'fence') stats.fence += 1;
+    else {
+      const type = bodyLineType(line);
+      if (type === 'text' || type === 'cited') stats.indexable += 1;
+      else if (type === 'table') stats.table += 1;
+      else if (type === 'heading') stats.heading += 1;
+    }
+  });
+  return stats;
+}
+
+// prefix: 자료별 접두어. 기존 표식은 그대로 두고 같은 접두어의 가장 큰 번호 다음부터 붙인다(점검은 checkExistingIds)
+export function indexSentences(text, { prefix = '' } = {}) {
+  if (prefix && !isValidPrefix(prefix)) throw new Error(`잘못된 접두어: ${prefix}`);
+  const lines = normalize(text).split('\n');
+  const { kinds } = classifyLines(lines);
+  // 본문의 단일·목록·범위([S001-S003]) 표기 모두에서 최대 번호를 읽어 다음 번호부터 이어서 부여한다
+  let n = 0;
+  lines.forEach((line, idx) => {
+    if (kinds[idx] !== 'body') return;
+    for (const m of line.matchAll(ANY_CITE_BLOCK_RE)) {
+      for (const id of tokenIds(m[0])) {
+        if (id.prefix === prefix && id.num > n) n = id.num;
+      }
+    }
+  });
+  const label = prefix ? `${prefix}-S` : 'S';
+  return lines.map((line, idx) => {
+    if (kinds[idx] !== 'body' || bodyLineType(line) !== 'text') return line;
     n += 1;
-    const tag = `[S${String(n).padStart(3, '0')}]`;
+    const tag = `[${label}${String(n).padStart(3, '0')}]`;
     const lead = line.match(/^[ \t]*/)[0];
     return `${lead}${tag} ${line.slice(lead.length)}`;
   }).join('\n');
@@ -129,15 +229,53 @@ function isDirectRun() {
   }
 }
 
+const USAGE = [
+  '사용법: node index_sentences.mjs index [--prefix 접두어] [--append] [파일경로]',
+  '        node index_sentences.mjs strip [파일경로]',
+  '  index    본문 줄마다 [S001]… 근거 번호를 붙인다. 원본에 [S…] 표식이 이미 있으면 색인하지 않는다(종료 코드 1)',
+  '  --prefix 자료별 접두어(영문·숫자·한글 1~10자). --prefix 신고 → [신고-S001]. 자료가 여러 개면 자료마다 다르게',
+  '  --append 이 도구로 색인한 파일에 줄을 더 붙일 때만. 기존 번호는 두고 가장 큰 번호 다음부터 붙인다',
+  '  strip    [S…] 근거 번호를 모두 지운다(제출본 만들기)',
+].join('\n');
+
+function parseArgs(argv) {
+  const [mode, ...rest] = argv;
+  const opts = { mode, file: '', prefix: '', append: false, help: mode === '-h' || mode === '--help' };
+  if (opts.help) return opts;
+  if (!['index', 'strip'].includes(mode)) return { ...opts, error: true };
+  const files = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === '--append') opts.append = true;
+    else if (arg === '--prefix') {
+      if (i + 1 >= rest.length) return { ...opts, error: true };
+      opts.prefix = rest[++i];
+      opts.hasPrefix = true;
+    } else if (arg.startsWith('--prefix=')) {
+      opts.prefix = arg.slice('--prefix='.length);
+      opts.hasPrefix = true;
+    } else if (arg.startsWith('-') && arg !== '-') return { ...opts, error: true };
+    else files.push(arg);
+  }
+  if (files.length > 1) return { ...opts, error: true };
+  if (mode === 'strip' && (opts.append || opts.hasPrefix)) return { ...opts, error: true };
+  opts.file = files[0] && files[0] !== '-' ? files[0] : '';
+  return opts;
+}
+
 if (isDirectRun()) {
-  const mode = process.argv[2];
-  const file = process.argv[3];
-  if (mode === '-h' || mode === '--help') {
-    console.log('사용법: node index_sentences.mjs <index|strip> [파일경로]');
+  const opts = parseArgs(process.argv.slice(2));
+  const { mode, file } = opts;
+  if (opts.help) {
+    console.log(USAGE);
     process.exit(0);
   }
-  if (process.argv.length > 4 || !mode || !['index', 'strip'].includes(mode)) {
-    console.error('사용법: node index_sentences.mjs <index|strip> [파일경로]');
+  if (opts.error) {
+    console.error(USAGE);
+    process.exit(2);
+  }
+  if (opts.hasPrefix && !isValidPrefix(opts.prefix)) {
+    console.error(`오류: 접두어 "${opts.prefix}" 은(는) 쓸 수 없습니다. 영문·숫자·한글 1~10자이고, 숫자나 "S+숫자"로 시작하지 않아야 합니다(예: 신고, 진술, A).`);
     process.exit(2);
   }
   if (!file && tty.isatty(0)) {
@@ -151,7 +289,14 @@ if (isDirectRun()) {
     console.error(err.code === 'KRINV_NOT_UTF8' ? `오류: ${err.message}` : `파일을 읽지 못했습니다: ${err.message}`);
     process.exit(2);
   }
-  process.stdout.write(mode === 'index' ? indexSentences(input) : stripSentenceIds(input));
+  if (mode === 'index') {
+    const problem = checkExistingIds(input, { prefix: opts.prefix, append: opts.append });
+    if (problem) {
+      console.error(`오류: ${problem}`);
+      process.exit(1);
+    }
+  }
+  process.stdout.write(mode === 'index' ? indexSentences(input, { prefix: opts.prefix }) : stripSentenceIds(input));
   const fenceLine = unclosedFenceLine(input);
   if (fenceLine) {
     const what = mode === 'index' ? '색인을 붙이지 않았습니다' : '색인을 지우지 않았습니다';
