@@ -1,0 +1,233 @@
+#!/usr/bin/env node
+// 2단계 체크포인트 게이트 CLI (외부 패키지 없음, Node 18+)
+// 조사관 결정 파일(decisions.json)이 대조표의 모든 쟁점을 정해진 값으로 채웠을 때만 3단계 입력(조사관 확정 사항)을 낸다.
+// 사용법: node gate.mjs <대조표.md> <decisions.json> [--skill evidence-matrix-report/SKILL.md] > 3단계_입력.md
+// 종료 코드: 0 통과(표준 출력에 3단계 입력) · 1 차단(표준 출력 없음, 사유는 표준 오류) · 2 사용법·파일·인코딩 오류
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// 허용값: SKILL.md 2단계 체크포인트와 같아야 한다(tests/run_tests.sh 가 check_draft.mjs·SKILL.md 와 대조)
+export const TREATMENTS = ['본안', '부수 사항', '제외'];
+export const VERDICTS = ['AI 잠정 의견(조사관 확정 필요)', '인정', '일부 인정', '불인정', '판단유보'];
+export const ACTIONS = [
+  '쟁점 결론에 따른 잠정안', '중징계 요구', '경징계 요구', '징계·시정 요구', '기각(종결)', '일부 요구 · 일부 기각', '판단유보',
+];
+const TOP_KEYS = ['잠정안_허용', '쟁점', '전체_조치', '제도개선_권고'];
+const ISSUE_KEYS = ['처리', '결론', '논거'];
+const MATRIX_HEAD = ['핵심 사실(일시·행위)', '신고인·참고인 진술', '피신고인 진술', '객관적 증거 및 확인 여부'];
+
+const ISSUE_HEAD_RE = /^#{2,6}[ \t]*쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[(I\d+)\][ \t]*(\S.*?)[ \t]*$/;
+const HEADING_RE = /^#{1,6}[ \t]/;
+const FENCE_RE = /^[ \t]*(```|~~~)/;
+
+const USAGE = [
+  '사용법: node gate.mjs <대조표.md> <decisions.json> [--skill SKILL.md] > 3단계_입력.md',
+  '  대조표.md       1단계 출력(「#### 쟁점 N: [I1] 제목」 아래 4열 대조표)',
+  '  decisions.json  조사관 결정(쟁점별 처리·결론·논거, 전체_조치, 제도개선_권고, 잠정안_허용)',
+  '  --skill         evidence-matrix-report/SKILL.md 의 3단계 지시를 3단계 입력에 덧붙인다',
+  '  통과하면 표준 출력에 3단계 입력을 내고, 차단되면 아무것도 내지 않는다(리디렉션한 파일은 0바이트).',
+].join('\n');
+
+class UsageError extends Error {}
+
+function readUtf8(file, what) {
+  let buf;
+  try {
+    buf = fs.readFileSync(file);
+  } catch (err) {
+    throw new UsageError(`${what}을(를) 읽지 못했습니다: ${file} (${err.code || err.message})`);
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  } catch {
+    throw new UsageError(`"${file}" 이(가) UTF-8 인코딩이 아닙니다. CP949(EUC-KR) 등으로 저장된 파일이면 UTF-8로 다시 저장해 주세요.`);
+  }
+}
+
+const cells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+const squash = (s) => s.replace(/\s+/g, '');
+
+// 대조표의 쟁점 목록과 형식 오류
+export function parseMatrix(text) {
+  const lines = text.split('\n');
+  const issues = new Map();
+  const errors = [];
+  let inFence = false;
+  const heads = [];
+  lines.forEach((line, idx) => {
+    if (FENCE_RE.test(line)) { inFence = !inFence; return; }
+    if (inFence || !HEADING_RE.test(line)) return;
+    heads.push(idx);
+    const m = line.match(ISSUE_HEAD_RE);
+    if (m) {
+      if (issues.has(m[1])) issues.get(m[1]).lines.push(idx + 1);
+      else issues.set(m[1], { title: m[2], lines: [idx + 1], start: idx });
+    } else if (/\[I\d+\]/.test(line)) {
+      errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${line.trim()}`);
+    }
+  });
+  if (!issues.size && !errors.length) {
+    errors.push('대조표에서 「#### 쟁점 N: [I1] 제목」 형식의 쟁점 제목을 찾지 못했습니다.');
+  }
+  for (const [id, issue] of issues) {
+    if (issue.lines.length > 1) {
+      errors.push(`[${id}] 쟁점 ID가 대조표에 두 번 이상 나옵니다(${issue.lines.join(', ')}번째 줄).`);
+      continue;
+    }
+    const end = heads.find((h) => h > issue.start) ?? lines.length;
+    const block = lines.slice(issue.start + 1, end);
+    const headAt = block.findIndex((l) => l.trim().startsWith('|'));
+    if (headAt < 0) {
+      errors.push(`[${id}] 아래에 4열 대조표가 없음(머리글: | ${MATRIX_HEAD.join(' | ')} |).`);
+      continue;
+    }
+    if (squash(cells(block[headAt]).join('|')) !== squash(MATRIX_HEAD.join('|'))) {
+      errors.push(`[${id}] 대조표 머리글이 다릅니다. 「| ${MATRIX_HEAD.join(' | ')} |」 4열로 쓰세요.`);
+      continue;
+    }
+    const rows = block.slice(headAt + 2).filter((l) => l.trim().startsWith('|'));
+    if (!/^\|?[ \t]*:?-{3,}/.test((block[headAt + 1] || '').trim()) || !rows.length) {
+      errors.push(`[${id}] 대조표에 구분 줄(| :--- |)이나 사실 행이 없습니다.`);
+    }
+  }
+  return { issues, errors };
+}
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const quoteList = (list) => list.map((v) => `"${v}"`).join(' / ');
+
+// 결정 파일 검사. 차단 사유 목록을 돌려준다
+export function checkDecisions(dec, issues) {
+  const errors = [];
+  if (!isObject(dec)) return ['decisions.json 최상위는 { } 객체여야 합니다.'];
+  for (const key of Object.keys(dec)) {
+    if (!TOP_KEYS.includes(key)) errors.push(`모르는 항목 "${key}" (쓸 수 있는 항목: ${TOP_KEYS.join(', ')})`);
+  }
+  const allowDraft = dec.잠정안_허용 === true;
+  if ('잠정안_허용' in dec && typeof dec.잠정안_허용 !== 'boolean') errors.push('잠정안_허용 은 true 또는 false');
+  const got = isObject(dec.쟁점) ? dec.쟁점 : {};
+  if (!isObject(dec.쟁점)) errors.push('쟁점 은 { "I1": { … }, … } 형식이어야 합니다.');
+  for (const id of issues.keys()) {
+    if (!(id in got)) errors.push(`[${id}] 조사관 결정이 비어 있음`);
+  }
+  for (const [id, d] of Object.entries(got)) {
+    if (!issues.has(id)) { errors.push(`[${id}] 대조표에 없는 쟁점`); continue; }
+    if (!isObject(d)) { errors.push(`[${id}] 결정은 { "처리": …, "결론": …, "논거": … } 형식이어야 합니다.`); continue; }
+    for (const key of Object.keys(d)) {
+      if (!ISSUE_KEYS.includes(key)) errors.push(`[${id}] 모르는 항목 "${key}" (쓸 수 있는 항목: ${ISSUE_KEYS.join(', ')})`);
+    }
+    if (!TREATMENTS.includes(d.처리)) {
+      errors.push(`[${id}] 처리 "${d.처리 ?? ''}" 는 ${quoteList(TREATMENTS)} 중 하나여야 함`);
+    } else if (d.처리 === '본안') {
+      if (!VERDICTS.includes(d.결론)) errors.push(`[${id}] 결론 "${d.결론 ?? ''}" 는 ${quoteList(VERDICTS)} 중 하나여야 함`);
+      else if (d.결론 === VERDICTS[0] && !allowDraft) errors.push(`[${id}] AI 잠정 의견은 "잠정안_허용": true 일 때만 쓸 수 있음`);
+    } else if (d.결론 !== undefined && d.결론 !== '') {
+      errors.push(`[${id}] 처리가 "${d.처리}"인 쟁점에는 결론을 쓰지 않습니다(본안만 결론 지정).`);
+    }
+    if (d.논거 !== undefined && typeof d.논거 !== 'string') errors.push(`[${id}] 논거 는 문자열이어야 함`);
+  }
+  if (!ACTIONS.includes(dec.전체_조치)) errors.push(`전체_조치 "${dec.전체_조치 ?? ''}" 는 ${quoteList(ACTIONS)} 중 하나여야 함`);
+  if (typeof dec.제도개선_권고 !== 'boolean') errors.push('제도개선_권고 는 true 또는 false');
+  return errors;
+}
+
+const cell = (s) => String(s || '').replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|').trim();
+
+export function stage3Input(issues, dec) {
+  const rows = [...issues].map(([id, { title }]) => {
+    const d = dec.쟁점[id];
+    const verdict = d.처리 === '본안' ? d.결론 : '해당 없음';
+    return `| [${id}] ${cell(title)} | ${d.처리} | ${verdict} | ${cell(d.논거)} |`;
+  });
+  return [
+    '## 조사관 확정 사항 (gate.mjs 검증 통과)',
+    '',
+    '| 쟁점 | 처리 | 결론 방향 | 핵심 논거 |',
+    '| :--- | :--- | :--- | :--- |',
+    ...rows,
+    '',
+    `- 전체 조치 방향: ${dec.전체_조치}`,
+    `- 제도개선 권고 병행: ${dec.제도개선_권고 ? '예' : '아니요'}`,
+    '- 작성 형식: 각 본안 쟁점의 끝줄은 `최종 판정: <결론 방향>`, Ⅴ 첫 줄은 `조치 방향: <전체 조치 방향>`으로 쓴다. '
+      + '자료와 지정 방향이 맞지 않는 쟁점은 `[보강 확인 필요: 지정 방향과 자료 불일치]`를 표시하고 `최종 판정: 보류`로 쓴다.',
+    '',
+  ].join('\n');
+}
+
+// SKILL.md 에서 "### 3단계" 부터 다음 "### " 또는 "## " 제목 전까지
+export function stage3Instructions(skillText) {
+  const lines = skillText.split('\n');
+  const start = lines.findIndex((l) => /^###[ \t]+3단계/.test(l));
+  if (start < 0) return '';
+  let end = lines.findIndex((l, i) => i > start && /^#{2,3}[ \t]/.test(l));
+  if (end < 0) end = lines.length;
+  return lines.slice(start, end).join('\n').trim();
+}
+
+function parseArgs(argv) {
+  const opts = { files: [], skill: '' };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '--skill') {
+      if (i + 1 >= argv.length) return { error: true };
+      opts.skill = argv[++i];
+    } else if (arg.startsWith('--skill=')) opts.skill = arg.slice('--skill='.length);
+    else if (arg.startsWith('-')) return { error: true };
+    else opts.files.push(arg);
+  }
+  if (!opts.help && opts.files.length !== 2) return { error: true };
+  return opts;
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) { console.log(USAGE); return 0; }
+  if (opts.error) { console.error(USAGE); return 2; }
+  const [matrixPath, decisionsPath] = opts.files;
+  let matrixText;
+  let decisionsText;
+  let instructions = '';
+  try {
+    matrixText = readUtf8(matrixPath, '대조표');
+    decisionsText = readUtf8(decisionsPath, '결정 파일');
+    if (opts.skill) {
+      instructions = stage3Instructions(readUtf8(opts.skill, 'SKILL.md'));
+      if (!instructions) throw new UsageError(`"${opts.skill}" 에서 「### 3단계」 지시를 찾지 못했습니다. evidence-matrix-report/SKILL.md 를 지정하세요.`);
+    }
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    console.error(`오류: ${err.message}`);
+    return 2;
+  }
+
+  const { issues, errors } = parseMatrix(matrixText);
+  let dec = null;
+  try {
+    dec = JSON.parse(decisionsText);
+  } catch (err) {
+    errors.push(`decisions.json 이 JSON 형식이 아님: ${err.message}`);
+  }
+  if (dec !== null) errors.push(...checkDecisions(dec, issues));
+  if (errors.length) {
+    for (const msg of errors) console.error(`[차단] ${msg}`);
+    console.error('결과: 3단계 입력을 만들지 않았습니다. 조사관이 대조표·decisions.json 을 고친 뒤 다시 실행하세요.');
+    return 1;
+  }
+  process.stdout.write(stage3Input(issues, dec) + (instructions ? `\n${instructions}\n` : ''));
+  const mainCount = [...issues.keys()].filter((id) => dec.쟁점[id].처리 === '본안').length;
+  console.error(`결과: 통과. 쟁점 ${issues.size}개(본안 ${mainCount}개)의 조사관 확정 사항을 3단계 입력으로 냈습니다.`);
+  return 0;
+}
+
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun()) process.exitCode = main();

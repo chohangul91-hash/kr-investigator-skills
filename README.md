@@ -28,9 +28,9 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
    ↓
 2. 문답조서 작성    대상자별 질문 초안 작성 → 유도·묶음·출처 누락·서식 오류 자동 점검
    ↓
-3. 보고서 작성      진술·증거 대조표 작성 → [필수 멈춤: 조사관 판단 확인] → 보고서 초안 완성
+3. 보고서 작성      진술·증거 대조표 작성 → [필수 멈춤: 조사관 결정 파일 작성·게이트 검사] → 보고서 초안 완성
    ↓
-[제출 전] 초안 속 사내 규정 조항 실존·제목 일치 여부 자동 대조 · [S001] 번호 일괄 제거
+[제출 전] 초안의 근거 번호·인용문·날짜·판정 원문 대조 · 사내 규정 조항 실존·제목 대조 · [S001] 번호 일괄 제거
 ```
 
 ## 포함 스킬
@@ -39,8 +39,8 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
 | :--- | :--- | :--- |
 | `skills/case-intake-analyzer` | 두서없는 신고서·민원에서 쟁점(`I1`, `I2`…)과 시효·관할 점검 정리 | `references/intake-schema.md` |
 | `skills/statement-qa-designer` | 신고인·피신고인·참고인·서면 질문지 설계 및 5대 품질 자동 점검 | `references/qa-rules.md`, `scripts/lint_qa.mjs` |
-| `skills/evidence-matrix-report` | 진술 대조표 → 조사관 결론 체크포인트 → 보고서 작성 및 부분 재작성 | `references/org-profile.example.md` |
-| `skills/investigation-guardrail` | 자료 투입 전 검사, 원문 줄 번호 부여·제거(위조 번호가 든 원본은 색인하지 않음) 및 로컬 사내 규정 검색·조문 실존 검증 | `scripts/preflight.mjs`, `scripts/index_sentences.mjs`, `scripts/search_regs.py` |
+| `skills/evidence-matrix-report` | 진술 대조표 → 조사관 결론 체크포인트(결정 파일 게이트) → 보고서 작성 및 부분 재작성 | `references/org-profile.example.md`, `scripts/gate.mjs` |
+| `skills/investigation-guardrail` | 자료 투입 전 검사, 원문 줄 번호 부여·제거(위조 번호가 든 원본은 색인하지 않음), 초안 원문 대조 및 로컬 사내 규정 검색·조문 실존 검증 | `scripts/preflight.mjs`, `scripts/index_sentences.mjs`, `scripts/check_draft.mjs`, `scripts/search_regs.py` |
 
 ## 설치 및 사용
 
@@ -50,7 +50,7 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
 - **Claude Code / Codex / Gemini (가상사건 체험·로컬 모델 연결 시)**: `skills/<스킬명>`을 각 에이전트의 스킬 디렉터리(`~/.claude/skills/`, `~/.codex/skills/` 등)에 복사 *(실제 사건 기록은 외부 클라우드 전송 금지 — `SECURITY.md` 참고)*
 
 ```bash
-# 가상사건 샘플과 엣지케이스 5단계 자동 검증 (Windows는 Git Bash 또는 WSL)
+# 가상사건 샘플과 엣지케이스 6단계 자동 검증 (Windows는 Git Bash 또는 WSL)
 ./tests/run_tests.sh
 ```
 
@@ -79,6 +79,17 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
 
 </details>
 
+`03_대조표.md`(1단계), `04_decisions.json`(2단계 조사관 결정), `05_보고서_초안.md`(3단계)는 같은 사건의 단계별 결과 예시입니다. 게이트와 원문 대조를 직접 돌려 볼 수 있습니다.
+
+```bash
+# 저장소 루트에서 실행. 색인본은 git이 무시하는 tmp/ 에 둔다
+G=skills/investigation-guardrail/scripts; E=examples/synthetic-case; mkdir -p tmp
+node $G/index_sentences.mjs index --prefix 신고 $E/01_신고서.md > tmp/신고서.indexed.md
+node $G/index_sentences.mjs index --prefix 진술 $E/02_진술요지_및_증거.md > tmp/진술.indexed.md
+node skills/evidence-matrix-report/scripts/gate.mjs $E/03_대조표.md $E/04_decisions.json
+node $G/check_draft.mjs --src tmp/신고서.indexed.md --src tmp/진술.indexed.md --decisions $E/04_decisions.json $E/05_보고서_초안.md
+```
+
 ## 자주 묻는 질문
 
 **Q. 인터넷이 완전히 막힌 폐쇄망 PC에서도 되나요?**  
@@ -91,7 +102,7 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
 `skills/evidence-matrix-report/references/org-profile.example.md`를 복사해 소속 기관명, 보고서 명칭, 조치 기준, 문체를 채워 함께 첨부하면 됩니다.
 
 **Q. AI가 사실관계를 잘못 판단하면 어떡하나요?**  
-이 도구는 조사관을 대신해 결론을 내리지 않습니다. 대조표 작성 후 반드시 멈춰 조사관의 판단 방향을 확인받고, 인용된 사내 규정 조항의 실존 여부와 원문 줄 번호(`[S001]`)를 남겨 사람이 빠르게 검증할 수 있게 돕습니다.
+이 도구는 조사관을 대신해 결론을 내리지 않습니다. 대조표 작성 후 반드시 멈춰 조사관의 판단 방향을 결정 파일로 받고(빈칸이 있으면 게이트가 3단계 입력을 만들지 않음), 초안의 근거 번호·인용문·날짜·판정을 원문·조사관 결정과 코드로 대조합니다. 요건 판단과 인용의 문맥은 사람이 확인합니다.
 
 ## 보안 원칙 및 라이선스
 

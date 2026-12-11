@@ -12,6 +12,8 @@ trap 'rm -rf "$TMP"' EXIT
 
 INDEX_JS="$ROOT/skills/investigation-guardrail/scripts/index_sentences.mjs"
 PREFLIGHT_JS="$ROOT/skills/investigation-guardrail/scripts/preflight.mjs"
+CHECK_JS="$ROOT/skills/investigation-guardrail/scripts/check_draft.mjs"
+GATE_JS="$ROOT/skills/evidence-matrix-report/scripts/gate.mjs"
 LINT_JS="$ROOT/skills/statement-qa-designer/scripts/lint_qa.mjs"
 REGS_PY="$ROOT/skills/investigation-guardrail/scripts/search_regs.py"
 SAMPLE_CASE_1="$ROOT/examples/synthetic-case/01_신고서.md"
@@ -30,13 +32,15 @@ assert_exit() {
   fi
 }
 
-echo "[1/5] 구문 검사 (Node / Python, .pyc 생성 없음)"
+echo "[1/6] 구문 검사 (Node / Python, .pyc 생성 없음)"
 "$NODE_BIN" --check "$LINT_JS"
 "$NODE_BIN" --check "$INDEX_JS"
 "$NODE_BIN" --check "$PREFLIGHT_JS"
+"$NODE_BIN" --check "$CHECK_JS"
+"$NODE_BIN" --check "$GATE_JS"
 "$PY_BIN" -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$REGS_PY"
 
-echo "[2/5] 원문 줄 색인 부여·제거, 근거 번호 위조 차단·자료별 접두어, 투입 전 검사(preflight)"
+echo "[2/6] 원문 줄 색인 부여·제거, 근거 번호 위조 차단·자료별 접두어, 투입 전 검사(preflight)"
 assert_exit 0 "$NODE_BIN" "$INDEX_JS" --help
 assert_exit 2 "$NODE_BIN" "$INDEX_JS" index "$TMP/missing_file.txt"
 assert_exit 2 "$NODE_BIN" "$INDEX_JS" index "$SAMPLE_CASE_1" extra_arg
@@ -189,7 +193,7 @@ assert_exit 1 "$NODE_BIN" "$PREFLIGHT_JS" "$SAMPLE_CASE_1" "$TMP/forged.md"
 grep -q '01_신고서.md' "$TMP/last_out.txt"
 grep -q '^\[차단\].*forged.md' "$TMP/last_out.txt"
 
-echo "[3/5] 한글·공백 경로 및 심링크 실행 테스트"
+echo "[3/6] 한글·공백 경로 및 심링크 실행 테스트"
 mkdir -p "$TMP/바탕 화면"
 ln -s "$INDEX_JS" "$TMP/바탕 화면/index_link.mjs"
 ln -s "$LINT_JS" "$TMP/바탕 화면/lint_link.mjs"
@@ -198,7 +202,7 @@ echo "$SYM_IDX_OUT" | grep -q '^\[S001\] 테스트 문장입니다\.$'
 SYM_LINT_OUT=$(printf '문 1. 2026. 9. 18. 회의에 참석한 사실이 있습니까?\n답 :\n' | "$NODE_BIN" "$TMP/바탕 화면/lint_link.mjs")
 echo "$SYM_LINT_OUT" | grep -q '\[OK\]'
 
-echo "[4/5] 문답조서 문항 린터(lint_qa.mjs) 종료 코드·정확도·느린 파이프 테스트"
+echo "[4/6] 문답조서 문항 린터(lint_qa.mjs) 종료 코드·정확도·느린 파이프 테스트"
 assert_exit 0 "$NODE_BIN" "$LINT_JS" --help
 assert_exit 2 "$NODE_BIN" "$LINT_JS" "$TMP/missing_qa.md"
 assert_exit 2 "$NODE_BIN" "$LINT_JS" "$SAMPLE_CASE_1" extra_arg
@@ -350,7 +354,7 @@ grep -qF '[참고] [I1] 쟁점 문항 2개' "$TMP/last_out.txt"
 assert_exit 2 "$NODE_BIN" "$LINT_JS" "$TMP/qa_cp949.md"
 grep -q 'UTF-8' "$TMP/last_err.txt"
 
-echo "[5/5] 로컬 규정 BM25 검색 및 조문 검증·교차참조·가지조문 테스트"
+echo "[5/6] 로컬 규정 BM25 검색 및 조문 검증·교차참조·가지조문 테스트"
 SEARCH_OUT=$("$PY_BIN" "$REGS_PY" search "$SAMPLE_REG" "직장 내 괴롭힘 폭언 징계" -k 2)
 echo "$SEARCH_OUT" | head -n 1 | grep -q '제5조'
 assert_exit 2 "$PY_BIN" "$REGS_PY" search "$SAMPLE_REG" "폭언" -k -1
@@ -477,5 +481,229 @@ grep -q 'UTF-8' "$TMP/last_err.txt"
 # 조문 0개 파일은 종료 코드 2
 printf '조문 형식이 전혀 없는 문서입니다.\n' > "$TMP/empty_reg.md"
 assert_exit 2 "$PY_BIN" "$REGS_PY" search "$TMP/empty_reg.md" "문서"
+
+echo "[6/6] 조사관 결정 게이트(gate.mjs)·보고서 초안 원문 대조(check_draft.mjs)"
+EX_DIR="$ROOT/examples/synthetic-case"
+MATRIX="$EX_DIR/03_대조표.md"
+DECISIONS="$EX_DIR/04_decisions.json"
+DRAFT="$EX_DIR/05_보고서_초안.md"
+EMR_SKILL="$ROOT/skills/evidence-matrix-report/SKILL.md"
+TABLE_HEAD='| 핵심 사실(일시·행위) | 신고인·참고인 진술 | 피신고인 진술 | 객관적 증거 및 확인 여부 |'
+TABLE_SEP='| :--- | :--- | :--- | :--- |'
+TABLE_ROW='| 2026. 9. 18. 발언 | 진술 | 진술 | 녹취 / `확인` |'
+
+# 처리·결론·조치 허용값은 gate·check_draft·SKILL.md 가 같아야 함(첫 인자는 자리 채움: 모듈 경로가 argv[1]이면 CLI로 실행됨)
+"$NODE_BIN" --input-type=module -e '
+import fs from "node:fs";
+import { pathToFileURL } from "node:url";
+const g = await import(pathToFileURL(process.argv[2]).href);
+const c = await import(pathToFileURL(process.argv[3]).href);
+const skill = fs.readFileSync(process.argv[4], "utf8");
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+if (!same(g.VERDICTS, c.VERDICTS) || !same(g.TREATMENTS, c.TREATMENTS) || !same(g.ACTIONS, c.ACTIONS)) { console.error("FAIL: gate·check_draft 허용값 불일치"); process.exit(1); }
+const missing = [...g.VERDICTS, ...g.TREATMENTS, ...g.ACTIONS].filter((v) => !skill.includes("`" + v + "`"));
+if (missing.length) { console.error("FAIL: SKILL.md 에 없는 값: " + missing.join(", ")); process.exit(1); }
+' import-only "$GATE_JS" "$CHECK_JS" "$EMR_SKILL"
+
+# gate: 예시 대조표 + 결정 파일 → 통과, 3단계 입력(조사관 확정 사항)을 표준 출력으로
+assert_exit 0 "$NODE_BIN" "$GATE_JS" --help
+assert_exit 2 "$NODE_BIN" "$GATE_JS"
+assert_exit 2 "$NODE_BIN" "$GATE_JS" "$MATRIX"
+assert_exit 2 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$TMP/missing.json"
+assert_exit 2 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$DECISIONS" extra_arg
+assert_exit 0 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$DECISIONS"
+grep -q '^## 조사관 확정 사항' "$TMP/last_out.txt"
+grep -qF '| [I1] 공개 회의 중 폭언 및 인격 모독 | 본안 | 인정 | 녹취록·참고인 진술·피신고인 인정이 일치 |' "$TMP/last_out.txt"
+grep -qF '| [I2] 근무시간 외 사적 심부름 지시 | 본안 | 판단유보 | 통화 지시 내용을 입증할 자료 없음 |' "$TMP/last_out.txt"
+grep -q '전체 조치 방향: 경징계 요구' "$TMP/last_out.txt"
+grep -q '제도개선 권고 병행: 예' "$TMP/last_out.txt"
+grep -q '최종 판정: <결론 방향>' "$TMP/last_out.txt"
+if grep -q '^### 3단계' "$TMP/last_out.txt"; then echo "FAIL: --skill 없이 3단계 지시가 나옴" >&2; exit 1; fi
+# --skill: SKILL.md 의 3단계 지시만 덧붙임(1·2·4단계는 넣지 않음)
+assert_exit 0 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$DECISIONS" --skill "$EMR_SKILL"
+grep -q '^### 3단계' "$TMP/last_out.txt"
+if grep -q '^### [124]단계' "$TMP/last_out.txt"; then echo "FAIL: 3단계 밖의 지시가 섞임" >&2; exit 1; fi
+assert_exit 2 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$DECISIONS" --skill "$TMP/missing_skill.md"
+assert_exit 2 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$DECISIONS" --skill "$SAMPLE_CASE_1"
+
+# gate 차단: 빈칸·허용되지 않는 값·대조표에 없는 쟁점·형식 오류 → 종료 코드 1, 표준 출력 0바이트
+cat << 'EOF' > "$TMP/decisions_bad.json"
+{
+  "쟁점": {
+    "I1": { "처리": "본안", "결론": "인정함" },
+    "I3": { "처리": "본안", "결론": "인정" }
+  },
+  "전체_조치": "",
+  "제도개선_권고": "예"
+}
+EOF
+assert_exit 1 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$TMP/decisions_bad.json"
+[ ! -s "$TMP/last_out.txt" ] || { echo "FAIL: 차단됐는데 3단계 입력이 나옴" >&2; exit 1; }
+grep -q '^\[차단\] \[I2\] 조사관 결정이 비어 있음' "$TMP/last_err.txt"
+grep -q '^\[차단\] \[I1\] 결론 "인정함"' "$TMP/last_err.txt"
+grep -q '^\[차단\] \[I3\] 대조표에 없는 쟁점' "$TMP/last_err.txt"
+grep -q '^\[차단\] 전체_조치 ""' "$TMP/last_err.txt"
+grep -q '^\[차단\] 제도개선_권고' "$TMP/last_err.txt"
+grep -q '3단계 입력을 만들지 않았습니다' "$TMP/last_err.txt"
+# 본안이 아닌 쟁점의 결론, 모르는 항목(오타), AI 잠정 의견은 잠정안_허용 true 일 때만
+cat << 'EOF' > "$TMP/decisions_bad2.json"
+{
+  "쟁점": {
+    "I1": { "처리": "제외", "결론": "인정" },
+    "I2": { "처리": "본안", "결론방향": "인정" }
+  },
+  "전체_조치": "기각(종결)",
+  "제도개선_권고": false,
+  "메모": "작성 중"
+}
+EOF
+assert_exit 1 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$TMP/decisions_bad2.json"
+grep -q '\[I1\] 처리가 "제외"인 쟁점에는 결론을 쓰지 않' "$TMP/last_err.txt"
+grep -q '\[I2\] 모르는 항목 "결론방향"' "$TMP/last_err.txt"
+grep -q '모르는 항목 "메모"' "$TMP/last_err.txt"
+cat << 'EOF' > "$TMP/decisions_ai.json"
+{
+  "쟁점": {
+    "I1": { "처리": "본안", "결론": "AI 잠정 의견(조사관 확정 필요)" },
+    "I2": { "처리": "부수 사항", "논거": "근거 | 메모" }
+  },
+  "전체_조치": "쟁점 결론에 따른 잠정안",
+  "제도개선_권고": false
+}
+EOF
+assert_exit 1 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$TMP/decisions_ai.json"
+grep -q '잠정안_허용' "$TMP/last_err.txt"
+"$PY_BIN" -c 'import sys, json; p = sys.argv[1]; d = json.load(open(p, encoding="utf-8")); d["잠정안_허용"] = True; open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False))' "$TMP/decisions_ai.json"
+assert_exit 0 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$TMP/decisions_ai.json"
+grep -qF '| [I1] 공개 회의 중 폭언 및 인격 모독 | 본안 | AI 잠정 의견(조사관 확정 필요) |' "$TMP/last_out.txt"
+grep -qF '| [I2] 근무시간 외 사적 심부름 지시 | 부수 사항 | 해당 없음 | 근거 \| 메모 |' "$TMP/last_out.txt"
+printf '{ "쟁점": { "I1": ' > "$TMP/decisions_broken.json"
+assert_exit 1 "$NODE_BIN" "$GATE_JS" "$MATRIX" "$TMP/decisions_broken.json"
+grep -q '^\[차단\].*JSON' "$TMP/last_err.txt"
+# 대조표 형식: 쟁점 제목 없음 · 다른 형식 제목 · 중복 ID · 4열 표 없음·머리글 다름
+printf '## Ⅱ. 대조표\n내용만 있음\n' > "$TMP/matrix_none.md"
+assert_exit 1 "$NODE_BIN" "$GATE_JS" "$TMP/matrix_none.md" "$DECISIONS"
+grep -q '쟁점 N: \[I1\]' "$TMP/last_err.txt"
+printf '#### 쟁점 1: [I1] 폭언\n%s\n%s\n%s\n#### [I2] 심부름\n%s\n%s\n%s\n' "$TABLE_HEAD" "$TABLE_SEP" "$TABLE_ROW" "$TABLE_HEAD" "$TABLE_SEP" "$TABLE_ROW" > "$TMP/matrix_badhead.md"
+assert_exit 1 "$NODE_BIN" "$GATE_JS" "$TMP/matrix_badhead.md" "$DECISIONS"
+grep -q '5번째 줄.*쟁점 제목 형식' "$TMP/last_err.txt"
+printf '#### 쟁점 1: [I1] 폭언\n%s\n%s\n%s\n#### 쟁점 2: [I1] 심부름\n%s\n%s\n%s\n' "$TABLE_HEAD" "$TABLE_SEP" "$TABLE_ROW" "$TABLE_HEAD" "$TABLE_SEP" "$TABLE_ROW" > "$TMP/matrix_dup.md"
+assert_exit 1 "$NODE_BIN" "$GATE_JS" "$TMP/matrix_dup.md" "$DECISIONS"
+grep -q '\[I1\].*두 번 이상' "$TMP/last_err.txt"
+printf '#### 쟁점 1: [I1] 폭언\n표 없이 문장만\n#### 쟁점 2: [I2] 심부름\n| 사실 | 진술 | 증거 |\n| :--- | :--- | :--- |\n| 가 | 나 | 다 |\n' > "$TMP/matrix_notable.md"
+assert_exit 1 "$NODE_BIN" "$GATE_JS" "$TMP/matrix_notable.md" "$DECISIONS"
+grep -q '\[I1\] 아래에 4열 대조표가 없음' "$TMP/last_err.txt"
+grep -q '\[I2\] 대조표 머리글' "$TMP/last_err.txt"
+"$PY_BIN" -c 'import sys; open(sys.argv[1], "wb").write("#### 쟁점 1: [I1] 폭언\n".encode("cp949"))' "$TMP/matrix_cp949.md"
+assert_exit 2 "$NODE_BIN" "$GATE_JS" "$TMP/matrix_cp949.md" "$DECISIONS"
+grep -q 'UTF-8' "$TMP/last_err.txt"
+
+# check_draft: 접두어로 색인한 원문 2건과 예시 초안·대조표 → 지적 0건
+"$NODE_BIN" "$INDEX_JS" index --prefix 신고 "$SAMPLE_CASE_1" > "$TMP/src_report.md"
+"$NODE_BIN" "$INDEX_JS" index --prefix 진술 "$SAMPLE_CASE_2" > "$TMP/src_statement.md"
+assert_exit 0 "$NODE_BIN" "$CHECK_JS" --help
+assert_exit 2 "$NODE_BIN" "$CHECK_JS"
+assert_exit 2 "$NODE_BIN" "$CHECK_JS" "$DRAFT"
+assert_exit 2 "$NODE_BIN" "$CHECK_JS" --src "$TMP/missing_src.md" "$DRAFT"
+assert_exit 2 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" "$DRAFT" extra_arg
+assert_exit 0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src_statement.md" --decisions "$DECISIONS" "$DRAFT"
+grep -q '지적 0건' "$TMP/last_out.txt"
+grep -q '^\[OK\]' "$TMP/last_out.txt"
+assert_exit 0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src_statement.md" "$MATRIX"
+grep -q '지적 0건' "$TMP/last_out.txt"
+# 원문 인자 검사: 색인본이 아님 · 같은 접두어 2건 · 번호 중복 → 종료 코드 2
+assert_exit 2 "$NODE_BIN" "$CHECK_JS" --src "$SAMPLE_CASE_1" "$DRAFT"
+grep -q '색인본이 아' "$TMP/last_err.txt"
+"$NODE_BIN" "$INDEX_JS" index "$SAMPLE_CASE_1" > "$TMP/src_plain1.md"
+"$NODE_BIN" "$INDEX_JS" index "$SAMPLE_CASE_2" > "$TMP/src_plain2.md"
+assert_exit 2 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_plain1.md" --src "$TMP/src_plain2.md" "$DRAFT"
+grep -q -- '--prefix' "$TMP/last_err.txt"
+printf '[S001] 가\n[S001] 나\n' > "$TMP/src_dupid.md"
+assert_exit 2 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_dupid.md" "$DRAFT"
+grep -q '같은 번호' "$TMP/last_err.txt"
+assert_exit 2 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --decisions "$TMP/decisions_broken.json" "$DRAFT"
+
+# 오류를 일부러 넣은 초안: 없는 번호 · 근거 없는 사실 · 원문에 없는 날짜·인용 · 단정 표현 · 접두어 누락·미등록 · 판정·조치·제도개선 불일치
+cat << 'EOF' > "$TMP/draft_bad.md"
+# 조사결과보고서 초안 (가상사건 샘플, 오류를 일부러 넣음)
+## Ⅰ. 사건 개요
+- 접수일 2026. 10. 12. [신고-S002]
+- 첨부 3 통화 녹음 파일 [신고-S012]
+## Ⅲ. 확인된 사실
+- 2026. 9. 18. 회의에서 피신고인이 "머리가 비었느냐"고 발언함 [진술-S007]
+- 피신고인은 같은 자리에서 서류를 신고인에게 던짐
+- 2026. 9. 27. 피신고인이 "커피 사 오라"고 다시 지시함 [진술-S008]
+- 피신고인은 회의 중 신고인에게 폭언을 일삼았음 [진술-S005]
+- 참고인은 발언을 직접 들었다고 진술함 [S003]
+- 녹취록 확인 [진술-S007~S009]
+- 감사실 확인 [감사-S001]
+**미확인·다툼 사항**
+- 통화 일시 2026. 9. 30. 은 자료로 확인되지 않음 [확인 필요]
+## Ⅳ. 쟁점별 판단 및 결론
+#### [I1] 공개 회의 중 폭언 및 인격 모독
+(1) 사실의 인정: 녹취록 [진술-S007]과 참고인 진술 [진술-S003]이 일치함.
+최종 판정: 인정
+#### [I2] 근무시간 외 사적 심부름 지시
+(1) 사실의 인정: 메시지는 확인되나 세차·커피 문구는 없음 [진술-S008].
+**최종 판정: 인정**
+## Ⅴ. 조치사항 (검토 의견)
+조치 방향: 중징계 요구
+EOF
+assert_exit 1 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src_statement.md" --decisions "$DECISIONS" "$TMP/draft_bad.md"
+grep -q '지적 11건' "$TMP/last_out.txt"
+grep -q '^- 4번째 줄: \[신고-S012\] 없는 근거 번호' "$TMP/last_out.txt"
+grep -q '^- 7번째 줄: 확인된 사실인데 근거 번호가 없음' "$TMP/last_out.txt"
+grep -q '^- 8번째 줄: 날짜 2026\. 9\. 27\.' "$TMP/last_out.txt"
+grep -q '^- 8번째 줄: 인용 "커피 사 오라"' "$TMP/last_out.txt"
+grep -q '^- 9번째 줄: .*단정 표현 "일삼"' "$TMP/last_out.txt"
+grep -q '^- 10번째 줄: \[S003\] 접두어' "$TMP/last_out.txt"
+grep -q '^- 11번째 줄: \[진술-S009\] 없는 근거 번호' "$TMP/last_out.txt"
+grep -q '^- 12번째 줄: \[감사-S001\]' "$TMP/last_out.txt"
+grep -q '^- \[I2\] 최종 판정 "인정".*"판단유보"' "$TMP/last_out.txt"
+grep -q '^- 조치 방향 "중징계 요구".*"경징계 요구"' "$TMP/last_out.txt"
+grep -q '^- .*제도개선' "$TMP/last_out.txt"
+if grep -q '1[34]번째 줄' "$TMP/last_out.txt"; then echo "FAIL: [확인 필요] 줄이나 굵은 소제목을 지적함" >&2; exit 1; fi
+if grep -q '^\[OK\]' "$TMP/last_out.txt"; then echo "FAIL: 지적이 있는데 [OK]" >&2; exit 1; fi
+
+# 판정 줄: 중복·누락·결정 파일에 없는 쟁점, 말줄임표로 나눈 인용은 조각마다 대조
+cat << 'EOF' > "$TMP/draft_verdict.md"
+## Ⅲ. 확인된 사실
+- 피신고인이 "머리가 비었느냐 … 그만둬라"라고 소리친 사실 [진술-S001]
+## Ⅳ. 쟁점별 판단 및 결론
+#### [I1] 공개 회의 중 폭언 및 인격 모독
+최종 판정: 인정
+최종 판정: 불인정
+#### [I3] 기타
+최종 판정: 인정
+## Ⅴ. 조치사항
+조치 방향: 경징계 요구
+제도개선 권고: 예방 교육
+EOF
+assert_exit 1 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src_statement.md" --decisions "$DECISIONS" "$TMP/draft_verdict.md"
+grep -q '지적 3건' "$TMP/last_out.txt"
+grep -q '\[I1\] 「최종 판정: …」 줄이 2개' "$TMP/last_out.txt"
+grep -q '\[I2\] 「최종 판정: …」 줄이 없음' "$TMP/last_out.txt"
+grep -q '\[I3\] 결정 파일에 없는 쟁점' "$TMP/last_out.txt"
+# 지정 방향과 자료가 맞지 않아 보류한 쟁점은 지적 대신 [참고]
+cat << 'EOF' > "$TMP/draft_hold.md"
+## Ⅳ. 쟁점별 판단 및 결론
+#### [I1] 공개 회의 중 폭언 및 인격 모독
+최종 판정: 인정
+#### [I2] 근무시간 외 사적 심부름 지시
+판단유보 지정과 달리 메시지가 확인됨 [진술-S008] [보강 확인 필요: 지정 방향과 자료 불일치]
+최종 판정: 보류
+## Ⅴ. 조치사항
+조치 방향: 경징계 요구
+**제도개선 권고**
+EOF
+assert_exit 0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src_statement.md" --decisions "$DECISIONS" "$TMP/draft_hold.md"
+grep -q '^\[참고\] \[I2\]' "$TMP/last_out.txt"
+grep -v '보강 확인 필요' "$TMP/draft_hold.md" > "$TMP/draft_hold_untagged.md"
+assert_exit 1 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src_statement.md" --decisions "$DECISIONS" "$TMP/draft_hold_untagged.md"
+grep -q '\[I2\] 최종 판정 "보류"' "$TMP/last_out.txt"
+# 원문 하나·접두어 없음이면 [S003] 그대로 인용 가능, 접두어 붙은 원문에 접두어 없이 인용하면 지적
+printf '## Ⅲ. 확인된 사실\n- 참고인이 직접 들었다고 진술함 [S003]\n' > "$TMP/draft_plain.md"
+assert_exit 0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_plain2.md" "$TMP/draft_plain.md"
+assert_exit 1 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_statement.md" "$TMP/draft_plain.md"
 
 echo "ALL_TESTS_PASSED"
