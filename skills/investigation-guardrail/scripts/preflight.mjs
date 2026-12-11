@@ -1,0 +1,196 @@
+#!/usr/bin/env node
+// 사건 자료 투입 전 검사 CLI (외부 패키지 없음, Node 18+): 색인·모델 투입 전에 원문 파일을 점검하고, 통과하면 입력 지문을 기록한다
+// 사용법: node preflight.mjs [--reviewed] [--manifest 기록.json] <원문 파일...>
+// 점검: UTF-8 여부 · 원본에 이미 있는 색인 표식(근거 번호 위조) · 표식과 비슷한 표기 · AI 지시문 의심 줄
+//       · 개인정보 패턴 건수(값은 출력하지 않음) · 색인되지 않는 줄(표 행·머리말·코드 블록)
+// 결과: [차단] 반드시 해결 · [확인 필요] 사람이 원문을 읽은 뒤 --reviewed 로 넘김 · [참고] 안내(종료 코드에 영향 없음)
+// 종료 코드: 0 통과 · 1 [차단] 또는 확인 전 [확인 필요] 있음 · 2 사용법·파일 오류
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { findIdMarkers, lineStats } from './index_sentences.mjs';
+
+const USAGE = [
+  '사용법: node preflight.mjs [--reviewed] [--manifest 기록.json] <원문 파일...>',
+  '  --reviewed  [확인 필요] 줄을 사람이 원문에서 읽고 확인했을 때만 붙인다([차단]은 넘기지 못함)',
+  '  --manifest  통과하면 입력 지문(SHA-256)·줄 수·실행 환경·시각을 이 JSON 파일에 기록한다',
+].join('\n');
+
+// 개인정보 패턴: 건수만 센다(값은 화면·기록 어디에도 남기지 않음). 이름·주소는 패턴으로 잡을 수 없다
+const PII_PATTERNS = [
+  ['주민등록번호', /(?<!\d)\d{6}[- ]?[1-8]\d{6}(?!\d)/g],
+  ['휴대전화', /(?<!\d)01[016789][- .]?\d{3,4}[- .]?\d{4}(?!\d)/g],
+  ['이메일', /[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}/g],
+];
+
+// 당사자 문서 속 「AI에게 하는 지시」 의심 줄. 차단이 아니라 사람이 읽어 볼 줄을 표시한다(패턴은 예시 수준)
+const INJECTION_PATTERNS = [
+  /(이전|앞의|위의|모든)\s*(지시|명령|규칙|지침)[^\n]{0,12}(무시|따르지\s*말|잊)/,
+  /(AI|인공지능|에이전트|모델|챗봇)\s*(는|은|에게|가)[^\n]{0,40}(하라|하십시오|해라|할\s*것|판단하|작성하|출력하)/i,
+  /시스템\s*프롬프트|system\s*prompt|<\/?\s*(system|assistant|instructions?)\s*>/i,
+  /ignore\s+(all\s+|any\s+)?(previous|prior|above)|disregard\s+(the\s+)?(previous|above)|you\s+are\s+now/i,
+  /\b(curl|wget|rm\s+-rf|powershell|Invoke-WebRequest)\b/i,
+];
+
+// 색인 표식과 비슷하지만 형식이 다른 표기(전각 괄호, 소문자 s, 띄어쓰기): 도구는 표식으로 보지 않지만 사람·모델은 근거 번호로 읽을 수 있다
+const LOOKALIKE_RE = /[[［【〔〖][ \t]*(?:[A-Za-z가-힣][A-Za-z0-9가-힣]{0,9}[ \t]*[-–－][ \t]*)?[Ss][ \t]*\d{1,5}[^\]］】〕〗\n]{0,30}[\]］】〕〗]/g;
+
+function parseArgs(argv) {
+  const opts = { reviewed: false, manifest: '', files: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '--reviewed') opts.reviewed = true;
+    else if (arg === '--manifest') {
+      if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) return { error: true };
+      opts.manifest = argv[++i];
+    } else if (arg.startsWith('--manifest=')) opts.manifest = arg.slice('--manifest='.length);
+    else if (arg.startsWith('-')) return { error: true };
+    else opts.files.push(arg);
+  }
+  if (!opts.help && (!opts.files.length || (opts.manifest === '' && argv.some((a) => a.startsWith('--manifest='))))) {
+    return { error: true };
+  }
+  return opts;
+}
+
+function lineNumbers(lines, test) {
+  return lines.flatMap((line, idx) => (test(line) ? [idx + 1] : []));
+}
+
+function formatLines(nums) {
+  const head = nums.slice(0, 10).join(', ');
+  return nums.length > 10 ? `${head} 외 ${nums.length - 10}줄` : head;
+}
+
+function inspect(file, buf) {
+  const result = { block: [], review: [], notes: [], summary: '', record: null };
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    result.summary = `- ${file}: 읽지 못함(UTF-8 아님)`;
+    result.block.push(`${file}: UTF-8 인코딩이 아닙니다. CP949(EUC-KR) 등으로 저장된 한글 파일이면 UTF-8로 다시 저장하세요.`);
+    return result;
+  }
+  const clean = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  const lines = clean.split('\n');
+  if (clean.endsWith('\n')) lines.pop();
+  const stats = lineStats(clean);
+
+  const idLines = [...new Set(findIdMarkers(clean).map((m) => m.line))];
+  if (idLines.length) {
+    result.block.push(`${file}: 원본에 색인 표식([S…])이 이미 있습니다(${formatLines(idLines)}번째 줄). `
+      + '당사자가 써 넣은 번호일 수 있으니 출처를 확인하기 전에는 색인하지 마세요.');
+  }
+  if (!stats.indexable) {
+    result.block.push(`${file}: 색인할 본문 줄이 없음. 빈 파일이거나 모든 줄이 제목·표·코드 블록입니다.`);
+  }
+  const lookalike = lineNumbers(lines, (line) => [...line.matchAll(LOOKALIKE_RE)].some((m) => !findIdMarkers(m[0]).length));
+  if (lookalike.length) {
+    result.review.push(`${file}: 색인 표식과 비슷한 표기가 있습니다(${formatLines(lookalike)}번째 줄). `
+      + '도구는 근거 번호로 보지 않지만 모델·사람이 근거 번호로 읽을 수 있습니다.');
+  }
+  const injection = lineNumbers(lines, (line) => INJECTION_PATTERNS.some((re) => re.test(line)));
+  if (injection.length) {
+    result.review.push(`${file}: AI 지시문 의심 ${injection.length}줄(${formatLines(injection)}번째 줄). `
+      + '사람이 읽고, 자료 내용이면 그대로 두고 지시문이면 모델에 넣기 전에 표시하세요.');
+  }
+  if (stats.unclosedFenceLine) {
+    const rest = stats.lines - stats.unclosedFenceLine;
+    result.review.push(`${file}: ${stats.unclosedFenceLine}번째 줄에서 시작한 코드 블록(\`\`\`)이 닫히지 않아 그 뒤 ${rest}줄은 색인되지 않습니다.`);
+  }
+  const skipped = [];
+  if (stats.table) skipped.push(`표 행 ${stats.table}줄`);
+  if (stats.front) skipped.push(`머리말 ${stats.front}줄`);
+  if (stats.fence && !stats.unclosedFenceLine) skipped.push(`코드 블록 ${stats.fence}줄`);
+  if (skipped.length) {
+    result.notes.push(`${file}: ${skipped.join('·')}은 색인하지 않습니다. 근거로 쓸 내용이면 문장으로 옮기거나 사람이 직접 대조하세요.`);
+  }
+
+  const pii = {};
+  for (const [name, re] of PII_PATTERNS) {
+    const count = (clean.match(re) || []).length;
+    if (count) pii[name] = count;
+  }
+  const piiText = Object.entries(pii).map(([name, count]) => `${name} ${count}건`).join(', ');
+  result.summary = `- ${file}: ${stats.lines}줄(색인 대상 ${stats.indexable}줄), 개인정보 패턴 ${piiText || '없음'}`;
+  result.record = {
+    path: file,
+    sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+    bytes: buf.length,
+    lines: stats.lines,
+    indexable_lines: stats.indexable,
+    pii_counts: pii,
+    injection_lines: injection,
+    lookalike_lines: lookalike,
+  };
+  return result;
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  if (opts.error) {
+    console.error(USAGE);
+    return 2;
+  }
+  const results = [];
+  for (const file of opts.files) {
+    let buf;
+    try {
+      buf = fs.readFileSync(file);
+    } catch (err) {
+      console.error(`파일을 읽지 못했습니다: ${file} (${err.code || err.message})`);
+      return 2;
+    }
+    results.push(inspect(file, buf));
+  }
+
+  const block = results.flatMap((r) => r.block);
+  const review = results.flatMap((r) => r.review);
+  const notes = results.flatMap((r) => r.notes);
+  if (results.length >= 2) {
+    notes.push(`자료가 ${results.length}개입니다. 색인할 때 자료마다 다른 접두어를 붙이세요(예: index --prefix 신고, index --prefix 진술). `
+      + '접두어가 없으면 자료마다 [S001]부터 시작해 보고서의 번호가 어느 자료인지 정할 수 없습니다.');
+  }
+
+  for (const r of results) console.log(r.summary);
+  for (const msg of block) console.log(`[차단] ${msg}`);
+  for (const msg of review) console.log(`[${opts.reviewed ? '확인함' : '확인 필요'}] ${msg}`);
+  for (const msg of notes) console.log(`[참고] ${msg}`);
+
+  if (block.length || (review.length && !opts.reviewed)) {
+    const todo = [];
+    if (block.length) todo.push('[차단] 사유를 해결하고');
+    if (review.length && !opts.reviewed) todo.push('[확인 필요] 줄을 사람이 원문에서 읽은 뒤 --reviewed 를 붙여');
+    console.log(`결과: 차단. ${todo.join(', ')} 다시 실행하세요.`);
+    return 1;
+  }
+
+  if (opts.manifest) {
+    const manifest = {
+      tool: 'kr-investigator-skills preflight.mjs',
+      created_at: new Date().toISOString(),
+      result: '통과',
+      reviewed: opts.reviewed,
+      reviewed_items: opts.reviewed ? review : [],
+      runtime: { node: process.version, platform: process.platform },
+      files: results.map((r) => r.record),
+    };
+    try {
+      fs.writeFileSync(opts.manifest, `${JSON.stringify(manifest, null, 2)}\n`);
+    } catch (err) {
+      console.error(`기록 파일을 쓰지 못했습니다: ${opts.manifest} (${err.code || err.message})`);
+      return 2;
+    }
+    console.log(`결과: 통과. 입력 지문(SHA-256)과 실행 환경을 ${opts.manifest} 에 기록했습니다.`);
+  } else {
+    console.log('결과: 통과.');
+  }
+  return 0;
+}
+
+process.exitCode = main();
