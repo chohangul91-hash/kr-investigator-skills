@@ -55,6 +55,27 @@ printf '````md\n```\n[S003] 코드블록 리터럴\n```\n````\n| 가   | 나    
 "$NODE_BIN" "$INDEX_JS" index "$TMP/fence_src.md" | "$NODE_BIN" "$INDEX_JS" strip > "$TMP/fence_out.md"
 diff -u "$TMP/fence_src.md" "$TMP/fence_out.md"
 
+# 닫는 줄 없는 첫 줄 '---'(구분선)은 머리말로 보지 않고 본문을 색인 (구분선 줄 자체는 색인하지 않음)
+HR_OUT=$(printf -- '---\n본문 첫 줄\n' | "$NODE_BIN" "$INDEX_JS" index)
+[ "$HR_OUT" = "$(printf -- '---\n[S001] 본문 첫 줄')" ] || { echo "FAIL: 닫는 줄 없는 --- 뒤 본문 미색인" >&2; echo "$HR_OUT" >&2; exit 1; }
+# 실제 YAML 머리말은 그대로 두고 본문만 색인
+FM_OUT=$(printf -- '---\ntitle: 가상\ntags:\n  - 샘플\n---\n본문\n' | "$NODE_BIN" "$INDEX_JS" index)
+[ "$FM_OUT" = "$(printf -- '---\ntitle: 가상\ntags:\n  - 샘플\n---\n[S001] 본문')" ] || { echo "FAIL: YAML 머리말 처리" >&2; echo "$FM_OUT" >&2; exit 1; }
+# 앞뒤 구분선 사이가 일반 문장이면 머리말이 아니므로 색인
+HR2_OUT=$(printf -- '---\n일반 문장\n---\n' | "$NODE_BIN" "$INDEX_JS" index)
+echo "$HR2_OUT" | grep -q '^\[S001\] 일반 문장$'
+
+# 닫히지 않은 코드 블록은 표준 오류로 경고 (종료 코드 0)
+printf '본문 1\n```\n코드\n본문 2\n' > "$TMP/unclosed_fence.md"
+assert_exit 0 "$NODE_BIN" "$INDEX_JS" index "$TMP/unclosed_fence.md"
+grep -q '코드 블록' "$TMP/last_err.txt"
+
+# UTF-8 아닌 입력(CP949)은 깨진 색인본을 내지 않고 종료 코드 2
+"$PY_BIN" -c 'open("'"$TMP"'/cp949_src.md", "wb").write("첫 줄입니다\n".encode("cp949"))'
+assert_exit 2 "$NODE_BIN" "$INDEX_JS" index "$TMP/cp949_src.md"
+grep -q 'UTF-8' "$TMP/last_err.txt"
+[ ! -s "$TMP/last_out.txt" ] || { echo "FAIL: CP949 입력에서 출력이 생김" >&2; exit 1; }
+
 echo "[3/5] 한글·공백 경로 및 심링크 실행 테스트"
 mkdir -p "$TMP/바탕 화면"
 ln -s "$INDEX_JS" "$TMP/바탕 화면/index_link.mjs"
@@ -152,6 +173,70 @@ cat << 'EOF' > "$TMP/qa_review_good.md"
 EOF
 assert_exit 0 "$NODE_BIN" "$LINT_JS" "$TMP/qa_review_good.md"
 
+# v0.1.1 오탐 회귀: 문서형 자료 + 「에·에는·에서는」 출처, 「왜곡」「무엇보다」, 의문사가 있는 「~죠?」 (exit 0)
+cat << 'EOF' > "$TMP/qa_v012_good.md"
+문 1. 녹취록에 "머리가 비었느냐"라는 발언이 기록되어 있습니다. 해당 발언을 한 사실이 있습니까?
+답 :
+문 2. 첨부 2 메신저 캡처에는 "차량 정리 좀 부탁해"라는 메시지가 있습니다. 이 메시지를 보낸 사실이 있습니까?
+답 :
+문 3. 신고서에서는 "그만둬라"라고 말한 것으로 되어 있습니다. 그런 말을 한 사실이 있습니까?
+답 :
+문 4. 참고인의 진술서에는 "머리가 비었느냐"는 발언을 들었다고 적혀 있습니다. 이에 대한 입장은 무엇입니까?
+답 :
+문 5. 신고인의 진술 중 사실과 다르거나 왜곡되었다고 생각하는 부분은 무엇입니까?
+답 :
+문 6. 무엇보다 먼저, 회의가 시작된 시각은 언제입니까?
+답 :
+문 7. 회의가 끝난 뒤 어디에 계셨죠?
+답 :
+Q8. 추가로 진술할 내용이 있습니까?
+A:
+EOF
+assert_exit 0 "$NODE_BIN" "$LINT_JS" "$TMP/qa_v012_good.md"
+
+# 유도 종결 미탐(~죠·~지요·~아니에요)과 수단형 자료 「메신저에」 출처 위장 (exit 1)
+cat << 'EOF' > "$TMP/qa_v012_bad.md"
+문 1. 회의에서 폭언하셨죠?
+답 :
+문 2. 그런 말을 했지요?
+답 :
+문 3. 서류를 던진 게 사실이지요?
+답 :
+문 4. 당시 화가 나서 그런 말을 한 거 아니에요?
+답 :
+문 5. 메신저에 "세차해 놔"라고 보낸 사실이 있습니까?
+답 :
+EOF
+assert_exit 1 "$NODE_BIN" "$LINT_JS" "$TMP/qa_v012_bad.md"
+for want in '문 1: 유도·평가형' '문 2: 유도·평가형' '문 3: 유도·평가형' '문 4: 유도·평가형' '문 5: 따옴표 인용 발언에 출처'; do
+  grep -qF "$want" "$TMP/last_out.txt" || { echo "FAIL: 미탐 회귀: $want" >&2; cat "$TMP/last_out.txt" >&2; exit 1; }
+done
+
+# 쟁점당 문항 수: 7개는 지적(exit 1), 2개는 참고만 표시(exit 0, 마무리 제목 뒤 문항은 세지 않음)
+{
+  printf '#### [I1] 공개 회의 중 발언\n'
+  for i in 1 2 3 4 5 6 7; do printf '문 %s. 회의 안건 %s에 관한 보고를 받은 사실이 있습니까?\n답 :\n' "$i" "$i"; done
+} > "$TMP/qa_count_many.md"
+assert_exit 1 "$NODE_BIN" "$LINT_JS" "$TMP/qa_count_many.md"
+grep -qF '[I1] 쟁점 문항 7개' "$TMP/last_out.txt"
+cat << 'EOF' > "$TMP/qa_count_few.md"
+#### [I1] 공개 회의 중 발언
+문 1. 2026. 9. 18. 회의에 참석한 사실이 있습니까?
+답 :
+문 2. 당시 회의에서 신고인에게 구체적으로 어떤 표현을 사용하였습니까?
+답 :
+#### 마무리
+문 3. 추가로 진술할 내용이 있습니까?
+답 :
+EOF
+assert_exit 0 "$NODE_BIN" "$LINT_JS" "$TMP/qa_count_few.md"
+grep -qF '[참고] [I1] 쟁점 문항 2개' "$TMP/last_out.txt"
+
+# UTF-8 아닌 질문지(CP949)는 형식 오류가 아니라 인코딩 오류로 안내 (exit 2)
+"$PY_BIN" -c 'open("'"$TMP"'/qa_cp949.md", "wb").write("문 1. 회의에 참석하였습니까?\n답 :\n".encode("cp949"))'
+assert_exit 2 "$NODE_BIN" "$LINT_JS" "$TMP/qa_cp949.md"
+grep -q 'UTF-8' "$TMP/last_err.txt"
+
 echo "[5/5] 로컬 규정 BM25 검색 및 조문 검증·교차참조·가지조문 테스트"
 SEARCH_OUT=$("$PY_BIN" "$REGS_PY" search "$SAMPLE_REG" "직장 내 괴롭힘 폭언 징계" -k 2)
 echo "$SEARCH_OUT" | head -n 1 | grep -q '제5조'
@@ -195,10 +280,86 @@ grep -q '근로기준법 제76조의3' "$TMP/last_out.txt"
 printf '제5조(징계 기준)에 따라 요구한다.\n' > "$TMP/title_bad.md"
 assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/title_bad.md"
 grep -q '조문 제목 불일치' "$TMP/last_out.txt"
+if grep -q '\[OK\]' "$TMP/last_out.txt"; then echo "FAIL: 제목이 틀린 인용이 [OK] 에도 표시됨" >&2; exit 1; fi
 
 # 법제처 형식(조 제목과 본문이 한 줄)도 조문으로 인식
 printf '제1조(목적) 이 규정은 복무 기준을 정한다.\n제3조(금지) 직원은 폭언을 하여서는 아니 된다.\n' > "$TMP/sameline_reg.md"
 "$PY_BIN" "$REGS_PY" search "$TMP/sameline_reg.md" "폭언" -k 1 | head -n 1 | grep -q '제3조(금지)'
+
+# 조사·수식어·괄호가 끼거나 이름 일부만 겹치는 타 규정 인용, 타 규정 뒤의 「같은 규정」도 [OK] 가 아니라 확인 필요 (exit 1)
+for cite in '인사규정의 제5조' '취업규칙 중 제18조' '인사규정상 제5조' '「인사규정」의 제5조' '인사규정(2025. 1. 1. 개정) 제5조' \
+            '성희롱 예방 및 조사 규정 제5조' '감사 및 조사 규정 제18조' '인사규정 제5조, 같은 규정 제18조'; do
+  printf '%s에 따른다.\n' "$cite" > "$TMP/fp_cite.md"
+  assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/fp_cite.md"
+  grep -q '\[CHECK\]' "$TMP/last_out.txt" || { echo "FAIL: 확인 필요 누락: $cite" >&2; cat "$TMP/last_out.txt" >&2; exit 1; }
+  if grep -q '\[OK\]' "$TMP/last_out.txt"; then echo "FAIL: 거짓 통과: $cite" >&2; cat "$TMP/last_out.txt" >&2; exit 1; fi
+done
+
+# 등록 규정 자신의 이름(기관명 생략)·「이 규정의」·「본 규정 중」은 계속 [OK] (exit 0)
+printf '「직장 내 괴롭힘 예방 및 조사 규정」 제5조, 이 규정의 제18조, 본 규정 중 제12조에 따른다.\n' > "$TMP/self_name.md"
+assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/self_name.md"
+grep -q '\[OK\] 등록 확인: 제5조, 제18조, 제12조' "$TMP/last_out.txt"
+
+# --name 별칭, --external 추가 외부 법령
+printf '괴롭힘규정 제5조에 따른다.\n' > "$TMP/alias.md"
+assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/alias.md"
+assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/alias.md" --name 괴롭힘규정
+grep -q '\[OK\] 등록 확인: 제5조' "$TMP/last_out.txt"
+printf '지방자치법 제5조에 따른다.\n' > "$TMP/ext_opt.md"
+assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/ext_opt.md" --external 지방자치법
+grep -q '\[EXT\].*지방자치법 제5조' "$TMP/last_out.txt"
+
+# 줄바꿈 뒤 줄 첫머리 조문은 앞 줄 외부 법령을 이어받지 않음 (exit 1)
+printf '적용 법령은 근로기준법 제76조의2\n제99조(징계)에 따라 처리한다.\n' > "$TMP/newline_cite.md"
+assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/newline_cite.md"
+grep -q '\[WARN\] 등록 규정에 없는 조문: 제99조' "$TMP/last_out.txt"
+
+# 괄호 제목을 사이에 둔 연속 인용, 띄어 쓴 시행령·시행규칙은 외부 법령 (exit 0)
+printf '근로기준법 제76조의2(직장 내 괴롭힘의 금지) 및 제76조의3(직장 내 괴롭힘 발생 시 조치), 근로기준법 시행령 제5조, 근로기준법 시행규칙 제2조, 지방자치법 시행령 제3조를 본다.\n' > "$TMP/law_spaced.md"
+assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/law_spaced.md"
+for want in '근로기준법 제76조의3' '근로기준법 시행령 제5조' '근로기준법 시행규칙 제2조' '지방자치법 시행령 제3조'; do
+  grep -qF "$want" "$TMP/last_out.txt" || { echo "FAIL: 외부 법령 분류 누락: $want" >&2; cat "$TMP/last_out.txt" >&2; exit 1; }
+done
+
+# 목록 밖 법령 뒤의 「같은 법」은 그 법령을 가리킴 (exit 1)
+printf '근로기준법 제1조, 지방자치법 제5조, 같은 법 제6조를 본다.\n' > "$TMP/same_law_unknown.md"
+assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/same_law_unknown.md"
+grep -qF '같은 법(지방자치법) 제6조' "$TMP/last_out.txt"
+
+# 「제5조의 12가지」는 가지조문이 아니라 본조 (exit 0)
+printf '제5조의 12가지 요건을 검토한다.\n' > "$TMP/qty12.md"
+assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/qty12.md"
+grep -q '\[OK\] 등록 확인: 제5조$' "$TMP/last_out.txt"
+
+# 부칙 조문은 본칙과 따로 관리, 괄호가 중첩된 제목 인식, 오름차순이 아닌 본문 줄은 새 조문으로 자르지 않음
+cat << 'EOF' > "$TMP/reg_appendix.md"
+# 가상 복무 규정
+
+제1조(목적) 이 규정은 복무 기준을 정한다.
+제2조(정의) 이 규정에서 사용하는 용어의 뜻은 다음과 같다.
+제3조(징계(경고 포함)의 기준) 징계 기준은 별표 1과 같다.
+제4조(징계 절차) 징계는 다음 각 호의 절차에 따른다.
+제2조(정의) 제1호에 따른 직원은 징계 절차에서 제외한다.
+
+부칙 <제10호, 2026. 1. 1.>
+제1조(시행일) 이 규정은 공포한 날부터 시행한다.
+제2조(경과조치) 이 규정 시행 전의 행위는 종전 규정에 따른다.
+EOF
+printf '제1조(목적), 제2조(정의), 제3조(징계(경고 포함)의 기준), 제4조 및 부칙 제1조(시행일)에 따른다.\n' > "$TMP/appendix_ok.md"
+assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$TMP/reg_appendix.md" "$TMP/appendix_ok.md"
+grep -q '\[OK\] 등록 확인: 제1조, 제2조, 제3조, 제4조, 부칙 제1조$' "$TMP/last_out.txt"
+printf '부칙 제5조에 따른다.\n' > "$TMP/appendix_bad.md"
+assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$TMP/reg_appendix.md" "$TMP/appendix_bad.md"
+grep -q '\[WARN\] 등록 규정에 없는 조문: 부칙 제5조' "$TMP/last_out.txt"
+"$PY_BIN" "$REGS_PY" search "$TMP/reg_appendix.md" "징계 절차 제외" -k 1 > "$TMP/appendix_search.txt"
+head -n 1 "$TMP/appendix_search.txt" | grep -q '제4조(징계 절차)'
+grep -q '제1호에 따른 직원은 징계 절차에서 제외' "$TMP/appendix_search.txt"
+if grep -q '부칙 <' "$TMP/appendix_search.txt"; then echo "FAIL: 부칙 머리줄이 본칙 조문 본문에 붙음" >&2; exit 1; fi
+
+# UTF-8 아닌 규정 파일은 종료 코드 2
+"$PY_BIN" -c 'open("'"$TMP"'/reg_cp949.md", "wb").write("제1조(목적) 복무 기준을 정한다.\n".encode("cp949"))'
+assert_exit 2 "$PY_BIN" "$REGS_PY" search "$TMP/reg_cp949.md" "복무"
+grep -q 'UTF-8' "$TMP/last_err.txt"
 
 # 조문 0개 파일은 종료 코드 2
 printf '조문 형식이 전혀 없는 문서입니다.\n' > "$TMP/empty_reg.md"

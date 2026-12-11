@@ -10,8 +10,14 @@ import { fileURLToPath } from 'node:url';
 const PREMISE_LEADING_RE = /(잘못(?:을)?\s*인정|잘못(?:했|한\s*것)|부당하(?:게|지\s*않)|심각한\s*문제|당연히|명백히|부적절하지\s*않|갑질|가해\s*행위|비위\s*(?:행위|사실))/;
 // 종결 어미 기반 유도 표현은 중립적 인정·부인 병기 구간을 제외한 뒤 검사한다
 const ENDING_LEADING_RE = /(인정하(?:시|십니)?(?:죠|지요|나요|잖아요)|(?:맞|않|아니)(?:죠|지요|잖아요)|(?:셨|었|았|했|였)잖아요|한\s*것이\s*맞(?:습니까|나요|죠)|지\s*않(?:았|으셨)(?:습니까|나요|죠)|아니(?:었)?습니까|아닙니까|아닌가요)/;
-// 의문사가 둘 이상이면 한 문항에 사실 여러 개를 묻는 묶음 질문으로 본다(물음표가 하나여도)
-const INTERROGATIVE_RE = /언제|어디|누구|무엇|왜|어떻게|몇\s*(?:시|명|번|회)/g;
+// 의문사가 없는 예·아니요 질문을 「~죠?」「~지요?」「~아니에요?」로 맺으면 확인을 구하는 유도로 본다
+// (「참석하셨는지요?」「괜찮으신지요?」 같은 간접 의문은 제외)
+const TAG_ENDING_RE = /[가-힣]{0,2}(?:죠|(?<![는은인던신])지요|잖아요|아니에요|아녜요|아니야|아닌가요)(?=\s*(?:[?？.!]|$))/;
+// 의문사가 둘 이상이면 한 문항에 사실 여러 개를 묻는 묶음 질문으로 본다(물음표가 하나여도).
+// 「왜곡」「무엇보다」「누구나」「언제든」처럼 의문사가 아닌 낱말 속 글자는 세지 않는다
+const INTERROGATIVE_RE = /언제(?![나든])|어디(?!까지나|든)|누구(?![나든])|무엇(?!보다|이든|이나)|(?<![가-힣])왜(?:(?![가-힣])|(?=요|인지|냐고))|어떻게(?!든)|몇\s*(?:시|명|번|회)/g;
+// 「~죠?」 유도 판정에서 열린 질문(어디에 계셨죠?)을 빼기 위한 넓은 의문사 목록
+const OPEN_QUESTION_RE = /언제(?![나든])|어디(?!까지나|든)|누구(?![나든])|무엇(?!보다|이든|이나)|(?<![가-힣])왜(?:(?![가-힣])|(?=요|인지|냐고))|어떻게(?!든)|어떤|어느|무슨|얼마|몇/;
 const FORMAT_PREFIX_RE = /^[ \t]*(?:[-*][ \t]+|#{1,6}[ \t]+|\*\*)/;
 const ANSWER_LINE_RE = /(?:^|\n)[ \t]*(?:답|답변|A)\s*[：:]/i;
 const NEUTRAL_ADMIT_DENY_SPAN_RE = /(?:인정하(?:시|십니|십)?(?:까|ㅂ니까|나요)?[\s,·/]+(?:또는\s*|아니면\s*)?부인하(?:시|십니|십)?(?:까|ㅂ니까|나요)?|부인하(?:시|십니|십)?(?:까|ㅂ니까|나요)?[\s,·/]+(?:또는\s*|아니면\s*)?인정하(?:시|십니|십)?(?:까|ㅂ니까|나요)?)/g;
@@ -20,12 +26,21 @@ const DOUBLE_QUOTE_RE = /["“][^"”]{2,}["”]/;
 // 작은따옴표 인용 발언('당장 나가라'라고 했습니까?)은 조직명('운영지원팀')과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
 const SINGLE_SPEECH_QUOTE_RE = /['‘][^'’]{2,}['’]\s*(?:이?라고|라는|고\s*(?:말|발언|소리|폭언|지시|했|하였))/;
 const ALL_QUOTES_RE = /["“][^"”]*["”]|['‘][^'’]*['’]/g;
-// 자료 이름만 있으면 출처로 보지 않는다("메신저로 보낸"은 수단이지 출처가 아님). 「~에 따르면」 같은 출처 표현이 함께 있어야 한다
-const SOURCE_RE = /(?:신고서|진술서|문답조서|녹취록?|메신저|문자|카카오톡|이메일|공문|회의록|캡처|영상|사진|첨부\s*\d*|조사\s*자료|관련\s*기록|진술|자료)\s*(?:에\s*(?:따르면|의하면|기재된|기재되어|적힌|나온|첨부된)|에서\s*(?:확인|보면|나온)|[을를]\s*보면|상(?:\s|으로))|제출된\s*\S+/;
+// 출처 표현: 자료 이름만 있으면 출처로 보지 않는다("메신저로 보낸"은 수단이지 출처가 아님).
+// - 문서형 자료(신고서·녹취록·캡처 등): 「녹취록에」「신고서에는」「회의록에서는」처럼 자료 안의 내용을 가리키는 조사면 출처
+// - 수단형 자료(메신저·문자 등): 「메신저에 "…"라고 보냈습니까」는 행위 수단일 수 있어 「~에 따르면」「~에는」 같은 표현이 있어야 출처
+const DOC_SRC = String.raw`(?:신고서|진술서|소명서|확인서|경위서|문답조서|조서|녹취록?|회의록|캡처|공문|첨부\s*\d*|조사\s*자료|관련\s*기록|기록|자료|진술)`;
+const MEDIA_SRC = String.raw`(?:메신저|문자(?:\s*메시지)?|카카오톡|이메일|영상|사진)`;
+const DOC_SRC_TAIL = String.raw`(?:에(?:는|서는|서|도)?|상(?:\s|으로)|[을를]\s*보면)`;
+const MEDIA_SRC_TAIL = String.raw`(?:에\s*(?:따르면|의하면|기재된|기재되어|적힌|나온|첨부된)|에(?:는|서는)|에서\s*(?:확인|보면|나온)|[을를]\s*보면|상(?:\s|으로))`;
+const SOURCE_RE = new RegExp(`${DOC_SRC}\\s*${DOC_SRC_TAIL}|${MEDIA_SRC}\\s*${MEDIA_SRC_TAIL}|제출된\\s*\\S+`);
 const Q_NUM_PAT = String.raw`\d+(?:\s*[-–의]\s*\d+)?`;
 const Q_SPLIT_RE = new RegExp(`\\n(?=[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*${Q_NUM_PAT}\\s*[.)：:])`, 'i');
 const Q_HEAD_RE = new RegExp(`^[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*(${Q_NUM_PAT})\\s*[.)：:](?:\\*\\*)?[ \\t]*([\\s\\S]*)`, 'i');
+const Q_LINE_RE = new RegExp(`^[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*${Q_NUM_PAT}\\s*[.)：:]`, 'i');
 const MAX_Q_LEN = 180;
+const MIN_Q_PER_ISSUE = 3;
+const MAX_Q_PER_ISSUE = 6;
 
 export function lintQA(text) {
   const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
@@ -67,10 +82,13 @@ export function lintQA(text) {
     } else if (asks.size >= 2) {
       issues.push(`${label}: 묶음 질문 의심 (의문사 ${[...asks].join('·')}). 한 문항에 하나의 사실만 묻도록 분리하세요.`);
     }
-    // 2. 유도·평가형 질문 검사 (전제형은 원문 우선 검사, 종결형은 중립 인정·부인 구간 제외 후 검사)
+    // 2. 유도·평가형 질문 검사 (전제형은 원문 우선 검사, 종결형은 중립 인정·부인 구간 제외 후 검사,
+    //    「~죠?」 같은 확인형 종결은 의문사가 없는 예·아니요 질문일 때만)
     const premiseLead = unquoted.match(PREMISE_LEADING_RE);
-    const endingLead = premiseLead ? null : unquoted.replace(NEUTRAL_ADMIT_DENY_SPAN_RE, ' ').match(ENDING_LEADING_RE);
-    const lead = premiseLead || endingLead;
+    const neutralized = unquoted.replace(NEUTRAL_ADMIT_DENY_SPAN_RE, ' ');
+    const endingLead = premiseLead ? null : neutralized.match(ENDING_LEADING_RE);
+    const tagLead = premiseLead || endingLead || OPEN_QUESTION_RE.test(neutralized) ? null : neutralized.match(TAG_ENDING_RE);
+    const lead = premiseLead || endingLead || tagLead;
     if (lead) {
       issues.push(`${label}: 유도·평가형 표현("${lead[0]}") — 결론을 전제하지 말고 사실·경위를 중립적으로 물으세요.`);
     }
@@ -94,7 +112,48 @@ export function lintQA(text) {
   } else if (qCount > 30) {
     issues.push(`전체 문항 수가 많음 (${qCount}개) — 핵심 쟁점 중심으로 12~25개 내외로 압축을 권장합니다.`);
   }
-  return { count: qCount, issues };
+
+  // 6. 쟁점당 문항 수 (qa-rules.md 기준 3~6개): 「#### [I1] …」 제목부터 다음 제목 전까지의 문항을 센다.
+  //    6개 초과는 지적, 3개 미만은 참고만 표시(참고인·서면 문답처럼 확인할 사실이 적으면 줄어들 수 있음)
+  const notes = [];
+  for (const [id, n] of countPerIssue(clean)) {
+    if (n > MAX_Q_PER_ISSUE) {
+      issues.push(`[${id}] 쟁점 문항 ${n}개 — 권장 ${MIN_Q_PER_ISSUE}~${MAX_Q_PER_ISSUE}개. 핵심 사실 위주로 줄이세요.`);
+    } else if (n < MIN_Q_PER_ISSUE) {
+      notes.push(`[${id}] 쟁점 문항 ${n}개 — 권장 ${MIN_Q_PER_ISSUE}~${MAX_Q_PER_ISSUE}개. 빠진 확인 사항이 없는지 보세요.`);
+    }
+  }
+  return { count: qCount, issues, notes };
+}
+
+function countPerIssue(text) {
+  const counts = new Map();
+  let current = null;
+  for (const line of text.split('\n')) {
+    if (Q_LINE_RE.test(line)) {
+      if (current) counts.set(current, counts.get(current) + 1);
+      continue;
+    }
+    const heading = line.match(/^[ \t]*#{1,6}[ \t]+(.*)$/);
+    if (heading) {
+      const id = heading[1].match(/\[(I\d+)\]/);
+      current = id ? id[1] : null;
+      if (current && !counts.has(current)) counts.set(current, 0);
+    }
+  }
+  return counts;
+}
+
+// UTF-8이 아닌 입력(CP949 등)을 「문항 형식 없음」으로 오진하지 않도록 엄격하게 디코딩한다
+function readUtf8(file) {
+  const buf = file ? fs.readFileSync(file) : fs.readFileSync(0);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    const err = new Error(`"${file || '표준 입력'}" 이(가) UTF-8 인코딩이 아닙니다. CP949(EUC-KR) 등으로 저장된 한글 파일이면 UTF-8로 다시 저장해 주세요.`);
+    err.code = 'KRINV_NOT_UTF8';
+    throw err;
+  }
 }
 
 function isDirectRun() {
@@ -122,9 +181,9 @@ if (isDirectRun()) {
   }
   let input;
   try {
-    input = arg ? fs.readFileSync(arg, 'utf8') : fs.readFileSync(0, 'utf8');
+    input = readUtf8(arg);
   } catch (err) {
-    console.error(`파일을 읽지 못했습니다: ${err.message}`);
+    console.error(err.code === 'KRINV_NOT_UTF8' ? `오류: ${err.message}` : `파일을 읽지 못했습니다: ${err.message}`);
     process.exit(2);
   }
   const res = lintQA(input);
@@ -135,4 +194,5 @@ if (isDirectRun()) {
   } else {
     console.log('[OK] 5대 문항 품질 기준을 모두 통과했습니다.');
   }
+  for (const note of res.notes) console.log(`- [참고] ${note}`);
 }
