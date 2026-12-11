@@ -116,6 +116,65 @@ export function findIdMarkers(text) {
   return found;
 }
 
+// 줄마다 'front'(머리말) · 'fence'(코드 블록) · 'body'(본문)
+export function lineKinds(text) {
+  return classifyLines(normalize(text).split('\n')).kinds;
+}
+
+// 한 줄 안의 인용 표식들([S001], [신고-S003, 진술-S010], [S001-S003] …)
+export function citationTokens(line) {
+  return [...String(line).matchAll(ANY_CITE_BLOCK_RE)].map((m) => ({ token: m[0], index: m.index }));
+}
+
+// 색인본 읽기: 본문 줄 맨 앞의 단일 표식만(index 출력 형식) → { line, prefix, num, text }
+const LEADING_SINGLE_RE = new RegExp(String.raw`^[ \t]*\[(?:(${PREFIX_PAT})-)?S(\d+)\][ \t]?(.*)$`);
+export function readIndexedLines(text) {
+  const lines = normalize(text).split('\n');
+  const { kinds } = classifyLines(lines);
+  const entries = [];
+  lines.forEach((line, idx) => {
+    if (kinds[idx] !== 'body') return;
+    const m = line.match(LEADING_SINGLE_RE);
+    if (m) entries.push({ line: idx + 1, prefix: m[1] ?? '', num: Number(m[2]), text: m[3] });
+  });
+  return entries;
+}
+
+// 인용 표식 하나를 번호 목록으로 펼친다: [진술-S007~S009] → 진술 7·8·9. 범위는 같은 접두어 안에서만
+const FIRST_ID_RE = new RegExp(String.raw`(?:(${PREFIX_PAT})-)?S?(\d+)`, 'y');
+const NEXT_ID_RE = new RegExp(String.raw`[ \t]*([,~\-–])[ \t]*(?:(${PREFIX_PAT})-)?S?(\d+)`, 'y');
+const MAX_RANGE = 200;
+export function expandCitation(token) {
+  const inner = String(token).slice(1, -1);
+  const ids = [];
+  FIRST_ID_RE.lastIndex = 0;
+  let m = FIRST_ID_RE.exec(inner);
+  if (!m) return { ids, error: '번호 형식을 읽지 못함' };
+  let prefix = m[1] ?? '';
+  let prev = Number(m[2]);
+  ids.push({ prefix, num: prev });
+  let pos = FIRST_ID_RE.lastIndex;
+  while (pos < inner.length) {
+    NEXT_ID_RE.lastIndex = pos;
+    m = NEXT_ID_RE.exec(inner);
+    if (!m) return { ids, error: '번호 형식을 읽지 못함' };
+    pos = NEXT_ID_RE.lastIndex;
+    const nextPrefix = m[2] ?? prefix;
+    const num = Number(m[3]);
+    if (m[1] === ',') {
+      ids.push({ prefix: nextPrefix, num });
+    } else {
+      if (nextPrefix !== prefix) return { ids, error: '범위 양 끝의 접두어가 다름' };
+      if (num < prev) return { ids, error: '범위가 거꾸로임' };
+      if (num - prev > MAX_RANGE) return { ids, error: `범위가 ${MAX_RANGE}줄을 넘음` };
+      for (let k = prev + 1; k <= num; k++) ids.push({ prefix, num: k });
+    }
+    prefix = nextPrefix;
+    prev = num;
+  }
+  return { ids, error: '' };
+}
+
 function formatLines(nums) {
   const uniq = [...new Set(nums)];
   const head = uniq.slice(0, 10).join(', ');
