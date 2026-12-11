@@ -4,7 +4,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NODE_BIN="${NODE_BIN:-$(command -v node || echo /usr/local/bin/node)}"
-PY_BIN="${PY_BIN:-$(command -v python3 || echo /usr/bin/python3)}"
+PY_BIN="${PY_BIN:-$(command -v python3 || command -v python || echo /usr/bin/python3)}"
+# 테스트 중 어떤 Python 실행도 __pycache__/.pyc 를 만들지 않게 함
+export PYTHONDONTWRITEBYTECODE=1
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -26,10 +28,10 @@ assert_exit() {
   fi
 }
 
-echo "[1/5] 구문 검사 (Node / Python, __pycache__ 격리)"
+echo "[1/5] 구문 검사 (Node / Python, .pyc 생성 없음)"
 "$NODE_BIN" --check "$LINT_JS"
 "$NODE_BIN" --check "$INDEX_JS"
-PYTHONPYCACHEPREFIX="$TMP/pycache" "$PY_BIN" -m py_compile "$REGS_PY"
+"$PY_BIN" -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$REGS_PY"
 
 echo "[2/5] 원문 줄 색인 부여·제거, 파이프 체인 및 LF 기준 왕복(diff) 테스트"
 assert_exit 0 "$NODE_BIN" "$INDEX_JS" --help
@@ -71,7 +73,7 @@ assert_exit 0 "$NODE_BIN" "$INDEX_JS" index "$TMP/unclosed_fence.md"
 grep -q '코드 블록' "$TMP/last_err.txt"
 
 # UTF-8 아닌 입력(CP949)은 깨진 색인본을 내지 않고 종료 코드 2
-"$PY_BIN" -c 'open("'"$TMP"'/cp949_src.md", "wb").write("첫 줄입니다\n".encode("cp949"))'
+"$PY_BIN" -c 'import sys; open(sys.argv[1], "wb").write("첫 줄입니다\n".encode("cp949"))' "$TMP/cp949_src.md"
 assert_exit 2 "$NODE_BIN" "$INDEX_JS" index "$TMP/cp949_src.md"
 grep -q 'UTF-8' "$TMP/last_err.txt"
 [ ! -s "$TMP/last_out.txt" ] || { echo "FAIL: CP949 입력에서 출력이 생김" >&2; exit 1; }
@@ -105,7 +107,7 @@ EOF
 assert_exit 0 "$NODE_BIN" "$LINT_JS" "$TMP/qa_good.md"
 
 # 품질 위반은 반드시 종료 코드 1 + 구체적 문항·사유 출력
-"$PY_BIN" -c 'open("'"$TMP"'/qa_bom_bad.md", "wb").write("\ufeff**문 1.** 잘못을 인정하시죠?\r\n답 :\r\n".encode("utf-8"))'
+"$PY_BIN" -c 'import sys; open(sys.argv[1], "wb").write("\ufeff**문 1.** 잘못을 인정하시죠?\r\n답 :\r\n".encode("utf-8"))' "$TMP/qa_bom_bad.md"
 assert_exit 1 "$NODE_BIN" "$LINT_JS" "$TMP/qa_bom_bad.md"
 grep -q '문 1: 유도·평가형' "$TMP/last_out.txt"
 
@@ -233,7 +235,7 @@ assert_exit 0 "$NODE_BIN" "$LINT_JS" "$TMP/qa_count_few.md"
 grep -qF '[참고] [I1] 쟁점 문항 2개' "$TMP/last_out.txt"
 
 # UTF-8 아닌 질문지(CP949)는 형식 오류가 아니라 인코딩 오류로 안내 (exit 2)
-"$PY_BIN" -c 'open("'"$TMP"'/qa_cp949.md", "wb").write("문 1. 회의에 참석하였습니까?\n답 :\n".encode("cp949"))'
+"$PY_BIN" -c 'import sys; open(sys.argv[1], "wb").write("문 1. 회의에 참석하였습니까?\n답 :\n".encode("cp949"))' "$TMP/qa_cp949.md"
 assert_exit 2 "$NODE_BIN" "$LINT_JS" "$TMP/qa_cp949.md"
 grep -q 'UTF-8' "$TMP/last_err.txt"
 
@@ -258,7 +260,7 @@ grep -q '제98조' "$TMP/last_out.txt"
 grep -q '제5조의99' "$TMP/last_out.txt"
 
 # 본문 교차참조('제99조(연계)는…', '**제98조(연계)**에…') 및 다음 줄 '의무를…'이 조문 파싱을 깨지 않는지 직접 verify로 검증
-"$PY_BIN" -c 'open("'"$TMP"'/md_reg.md", "wb").write("\ufeff# 제1조（목적）\n의무를 정한다.\n제99조(연계)는 준용한다.\n**제98조(연계)**에 따른다.\n\n**제2조(정의)**\n정의 내용이다.\n".encode("utf-8"))'
+"$PY_BIN" -c 'import sys; open(sys.argv[1], "wb").write("\ufeff# 제1조（목적）\n의무를 정한다.\n제99조(연계)는 준용한다.\n**제98조(연계)**에 따른다.\n\n**제2조(정의)**\n정의 내용이다.\n".encode("utf-8"))' "$TMP/md_reg.md"
 printf '제1조 및 제2조를 적용한다.\n' > "$TMP/md_ok.md"
 assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$TMP/md_reg.md" "$TMP/md_ok.md"
 
@@ -357,7 +359,7 @@ grep -q '제1호에 따른 직원은 징계 절차에서 제외' "$TMP/appendix_
 if grep -q '부칙 <' "$TMP/appendix_search.txt"; then echo "FAIL: 부칙 머리줄이 본칙 조문 본문에 붙음" >&2; exit 1; fi
 
 # UTF-8 아닌 규정 파일은 종료 코드 2
-"$PY_BIN" -c 'open("'"$TMP"'/reg_cp949.md", "wb").write("제1조(목적) 복무 기준을 정한다.\n".encode("cp949"))'
+"$PY_BIN" -c 'import sys; open(sys.argv[1], "wb").write("제1조(목적) 복무 기준을 정한다.\n".encode("cp949"))' "$TMP/reg_cp949.md"
 assert_exit 2 "$PY_BIN" "$REGS_PY" search "$TMP/reg_cp949.md" "복무"
 grep -q 'UTF-8' "$TMP/last_err.txt"
 

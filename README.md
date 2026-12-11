@@ -5,6 +5,7 @@
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 ![Version](https://img.shields.io/badge/release-v0.1.2-green.svg)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
+[![tests](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml/badge.svg)](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml)
 
 > 민감한 사건 기록과 진술서, 사내 규정집 사이에서 직접 조사 업무를 하는 현직 공공기관 조사관이 만들었습니다.
 
@@ -52,6 +53,8 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
 # 가상사건 샘플과 엣지케이스 5단계 자동 검증 (Windows는 Git Bash 또는 WSL)
 ./tests/run_tests.sh
 ```
+
+같은 테스트가 GitHub Actions에서 변경마다 Ubuntu·Windows(Git Bash), Node 18·Python 3.8과 최신 버전으로 실행됩니다.
 
 ## 가상사건으로 체험하기
 
