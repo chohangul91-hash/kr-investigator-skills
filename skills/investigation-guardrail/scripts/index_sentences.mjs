@@ -27,8 +27,9 @@ const THEMATIC_BREAK_RE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})
 // YAML 머리말 안에 올 수 있는 줄: 빈 줄, 들여쓴 줄, 목록, 주석, "키: 값"
 const YAML_LINE_RE = /^(?:\s*|\s+\S.*|-(?:\s.*)?|#.*|[\w가-힣][\w가-힣 .-]*:(?:\s.*)?)$/;
 
+// 자모가 풀린 한글(NFD, 맥에서 온 글·일부 PDF 추출 글)은 합친다(NFC). 풀린 채로 두면 「[신고-S002]」 같은 위조 표식을 못 찾는다
 function normalize(text) {
-  return String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  return String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').normalize('NFC');
 }
 
 // 첫 줄 '---' 뒤에 "키: 값" 형태 줄만 이어지다 '---'로 닫힐 때만 YAML 머리말로 본다.
@@ -308,10 +309,10 @@ function parseArgs(argv) {
     if (arg === '--append') opts.append = true;
     else if (arg === '--prefix') {
       if (i + 1 >= rest.length) return { ...opts, error: true };
-      opts.prefix = rest[++i];
+      opts.prefix = rest[++i].normalize('NFC');
       opts.hasPrefix = true;
     } else if (arg.startsWith('--prefix=')) {
-      opts.prefix = arg.slice('--prefix='.length);
+      opts.prefix = arg.slice('--prefix='.length).normalize('NFC');
       opts.hasPrefix = true;
     } else if (arg.startsWith('-') && arg !== '-') return { ...opts, error: true };
     else files.push(arg);

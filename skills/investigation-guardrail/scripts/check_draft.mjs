@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 보고서 초안·대조표 원문 대조 CLI (외부 패키지 없음, Node 18+)
 // 사용법: node check_draft.mjs --src <색인본.md> [--src <색인본.md> ...] [--decisions decisions.json] <초안.md>
-// 점검: 근거 번호 실존 · 큰따옴표 인용문이 근거 줄(없으면 원문 전체)에 있는지 · 날짜(YYYY. M. D.)가 원문에 있는지
+// 점검: 근거 번호 실존 · 큰따옴표 인용문이 근거 줄(없으면 원문 전체)에 있는지 · 연월일 날짜가 원문에 있는지(표기가 달라도 같은 날로 봄)
 //       · Ⅲ 확인된 사실 줄의 근거 번호 · 판단 전 구간(사건 개요·대조표·확인된 사실)의 단정 표현
 //       · --decisions: 쟁점별 「최종 판정:」·「조치 방향:」·제도개선 권고가 조사관 결정과 같은지
 // 종료 코드: 0 통과 · 1 지적 있음 · 2 사용법·파일·인코딩 오류(색인본이 아님, 자료 간 접두어 겹침 포함)
@@ -19,7 +19,18 @@ export const ACTIONS = [
 const MISMATCH_TAG = '[보강 확인 필요: 지정 방향과 자료 불일치]';
 const HOLD = '보류';
 
-const DATE_RE = /(\d{4})\.[ \t]*(\d{1,2})\.[ \t]*(\d{1,2})\./g;
+// 연월일 날짜: 2026. 3. 4. · 2026.03.04 · 2026년 3월 4일 · 2026-03-04 · 2026/3/4. 문서번호(제2026-7-21호, 감사실-2026-7-21)는 날짜가 아니다
+const DATE_RE = new RegExp([
+  String.raw`(?<!\d)(\d{4})(?:`,
+  String.raw`[ \t]*년[ \t]*(\d{1,2})[ \t]*월[ \t]*(\d{1,2})[ \t]*일`,
+  String.raw`|\.[ \t]*(\d{1,2})\.[ \t]*(\d{1,2})(?!\d)\.?`,
+  String.raw`|([-/])(\d{1,2})\6(\d{1,2})(?![\d\-/]|[ \t]*호)`,
+  ')',
+].join(''), 'g');
+// 날짜 바로 뒤의 기간 끝: 「11월 3일부터 5일까지」「4. 10.~4. 12.」
+const DATE_RANGE_END_RE = /^[ \t]*(?:\([^()\n]{1,5}\))?[ \t]*(?:부터|[~∼～–])[ \t]*(?:(\d{1,2})[ \t]*(?:월|\.)[ \t]*)?(\d{1,2})[ \t]*(?:일(?!간|차|[ \t]*(?:동안|이내|후|뒤|전))|\.(?![ \t]*\d))/;
+// 원문에 연도 없이 적힌 날짜: 「5. 15.」「5월 15일」
+const MONTH_DAY_RE = /(?<![\d.\-/])(\d{1,2})(?:\.[ \t]*(\d{1,2})\.(?![ \t]*\d)|[ \t]*월[ \t]*(\d{1,2})[ \t]*일)/g;
 const QUOTE_RE = /["“]([^"“”\n]{2,})["”]/g;
 const UNSURE_RE = /\[(?:확인 필요|보강 확인 필요|적용 조항 확인 필요)/;
 // 판단 전 구간에서 혐의를 단정하는 표현(예시 수준. 사람 확인을 대신하지 못함)
@@ -47,14 +58,42 @@ function readUtf8(file, what) {
     throw new UsageError(`${what}을(를) 읽지 못했습니다: ${file} (${err.code || err.message})`);
   }
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, '').replace(/\r\n?/g, '\n').normalize('NFC');
   } catch {
     throw new UsageError(`"${file}" 이(가) UTF-8 인코딩이 아닙니다. CP949(EUC-KR) 등으로 저장된 파일이면 UTF-8로 다시 저장해 주세요.`);
   }
 }
 
 const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
-const dateKey = (y, m, d) => `${Number(y)}-${Number(m)}-${Number(d)}`;
+const isDay = (m, d) => m >= 1 && m <= 12 && d >= 1 && d <= 31;
+
+// 글 속 연월일 날짜(기간의 끝 날짜 포함) → [{ key: '2026-3-4', md: '3-4', raw, from, to }]
+function findDates(text) {
+  const out = [];
+  for (const hit of text.matchAll(DATE_RE)) {
+    if (hit[6] && ['-', '/'].includes(text[hit.index - 1])) continue;
+    const add = (y, m, d, raw) => {
+      if (isDay(m, d)) out.push({ key: `${y}-${m}-${d}`, md: `${m}-${d}`, raw: norm(raw), from: hit.index, to: hit.index + raw.length });
+    };
+    const [y, m, d] = [hit[1], hit[2] ?? hit[4] ?? hit[7], hit[3] ?? hit[5] ?? hit[8]].map(Number);
+    add(y, m, d, hit[0]);
+    const end = text.slice(hit.index + hit[0].length).match(DATE_RANGE_END_RE);
+    if (end) add(y, Number(end[1] ?? m), Number(end[2]), hit[0] + end[0]);
+  }
+  return out;
+}
+
+// 인용 조각이 원문 줄에 있는지. 숫자로 시작하거나 끝나면 숫자가 잘리지 않은 자리만 본다(「5억」은 「3.5억」에 없다)
+function hasSegment(text, seg) {
+  for (let at = text.indexOf(seg); at >= 0; at = text.indexOf(seg, at + 1)) {
+    const before = text.slice(0, at);
+    const after = text.slice(at + seg.length);
+    const cutHead = /^\d/.test(seg) && /\d[.,]?$/.test(before) && !/(?:^|\D)\d{4}\.(?:\d{1,2}\.)?$/.test(before);
+    const cutTail = /\d$/.test(seg) && /^[.,]?\d/.test(after);
+    if (!cutHead && !cutTail) return true;
+  }
+  return false;
+}
 const label = (prefix, num) => `[${prefix ? `${prefix}-` : ''}S${String(num).padStart(3, '0')}]`;
 const prefixName = (prefix) => prefix || '접두어 없음';
 const withoutCode = (line) => line.replace(/`[^`]*`/g, ' ');
@@ -65,6 +104,7 @@ const cleanFixedLine = (line) => line.replace(/[*`]/g, '').replace(/^[ \t]*(?:(?
 export function loadSources(files) {
   const sources = new Map();
   const dates = new Set();
+  const monthDays = new Set();
   for (const file of files) {
     const text = readUtf8(file, '원문 색인본');
     const entries = readIndexedLines(text);
@@ -89,17 +129,26 @@ export function loadSources(files) {
     if (dup.length) {
       throw new UsageError(`"${file}" 에 같은 번호가 여러 줄에 있습니다(${[...new Set(dup)].join(', ')}). 위조되었거나 손으로 고친 색인본일 수 있습니다.`);
     }
-    for (const d of text.matchAll(DATE_RE)) dates.add(dateKey(d[1], d[2], d[3]));
+    // 연도까지 적힌 날짜를 뺀 나머지 글에서만 연도 없는 날짜를 찾는다
+    let rest = '';
+    let pos = 0;
+    for (const d of findDates(text)) {
+      dates.add(d.key);
+      if (d.from >= pos) rest += `${text.slice(pos, d.from)} `;
+      pos = Math.max(pos, d.to);
+    }
+    rest += text.slice(pos);
+    for (const d of rest.matchAll(MONTH_DAY_RE)) monthDays.add(`${Number(d[1])}-${Number(d[2] ?? d[3])}`);
     sources.set(prefix, { file, lines });
   }
-  return { sources, dates };
+  return { sources, dates, monthDays };
 }
 
 function quoteSegments(quote) {
   return norm(quote).split(/…|\.{3}/).map((seg) => seg.replace(/^[\s.,!?·]+|[\s.,!?·]+$/g, '')).filter((seg) => seg.length >= 2);
 }
 
-export function checkDraft(draftText, { sources, dates }, decisions = null) {
+export function checkDraft(draftText, { sources, dates, monthDays = new Set() }, decisions = null) {
   const issues = [];
   const notes = [];
   const lines = draftText.split('\n');
@@ -109,6 +158,8 @@ export function checkDraft(draftText, { sources, dates }, decisions = null) {
   let section = '';
   let issueId = '';
   let citeCount = 0;
+  let quoteCount = 0;
+  let dateCount = 0;
   const verdicts = new Map();
   const orphanVerdicts = [];
   const held = new Set();
@@ -151,8 +202,9 @@ export function checkDraft(draftText, { sources, dates }, decisions = null) {
 
     // 2. 인용문: 근거 번호가 있으면 그 줄들에서, 없으면 원문 전체에서 찾는다(말줄임표로 나눈 조각마다)
     for (const q of line.matchAll(QUOTE_RE)) {
+      quoteCount += 1;
       const pool = cited.length ? cited : allTexts;
-      const missing = quoteSegments(q[1]).filter((seg) => !pool.some((t) => t.includes(seg)));
+      const missing = quoteSegments(q[1]).filter((seg) => !pool.some((t) => hasSegment(t, seg)));
       if (missing.length) {
         issues.push(`${at}: 인용 "${norm(q[1])}" ${cited.length ? '이(가) 근거 번호 원문에 없음' : '이(가) 어느 원문에도 없음'}`);
       }
@@ -160,8 +212,11 @@ export function checkDraft(draftText, { sources, dates }, decisions = null) {
 
     // 3. 날짜: [확인 필요] 등을 붙인 줄은 건너뜀
     if (!unsure) {
-      for (const d of line.matchAll(DATE_RE)) {
-        if (!dates.has(dateKey(d[1], d[2], d[3]))) issues.push(`${at}: 날짜 ${norm(d[0])} 이(가) 원문에 없음`);
+      for (const d of findDates(line)) {
+        dateCount += 1;
+        if (dates.has(d.key)) continue;
+        if (monthDays.has(d.md)) notes.push(`${at}: 날짜 ${d.raw} 은(는) 원문에 연도 없이 적혀 있음. 연도가 맞는지 확인하세요.`);
+        else issues.push(`${at}: 날짜 ${d.raw} 이(가) 원문에 없음`);
       }
     }
 
@@ -227,7 +282,7 @@ export function checkDraft(draftText, { sources, dates }, decisions = null) {
     if (decisions.제도개선_권고 === true && !improvement) issues.push('제도개선 권고 병행으로 지정했는데 Ⅴ. 조치사항에 제도개선 권고가 없음');
   }
   if (!citeCount) notes.push('초안에서 근거 번호 인용([S001], [신고-S001] 등)을 찾지 못했습니다.');
-  return { issues, notes, lines: lines.length, citeCount };
+  return { issues, notes, lines: lines.length, citeCount, quoteCount, dateCount };
 }
 
 function loadDecisions(file) {
@@ -281,10 +336,10 @@ function main() {
   console.log(`대조 완료: 원문 ${loaded.sources.size}건(${srcInfo}), 초안 ${result.lines}줄, 인용 ${result.citeCount}개, 지적 ${result.issues.length}건`);
   for (const msg of result.issues) console.log(`- ${msg}`);
   for (const msg of result.notes) console.log(`[참고] ${msg}`);
+  console.log('[참고] 인원·금액·횟수·시각·이름과 문장의 뜻(부인을 인정으로 쓴 것 등)은 대조하지 않습니다. 사람이 확인하세요.');
   if (result.issues.length) return 1;
-  console.log(decisions
-    ? '[OK] 근거 번호 · 인용문 · 날짜 · 최종 판정 · 조치 방향이 원문과 조사관 결정에 맞음'
-    : '[OK] 근거 번호 · 인용문 · 날짜가 원문에 맞음');
+  console.log(`[OK] 근거 번호 ${result.citeCount}개 · 큰따옴표 인용문 ${result.quoteCount}개 · 연월일 날짜 ${result.dateCount}개를 원문에서 찾음`
+    + (decisions ? ' · 최종 판정과 조치 방향이 조사관 결정과 같음' : ''));
   return 0;
 }
 

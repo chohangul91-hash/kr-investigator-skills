@@ -10,6 +10,12 @@ import { fileURLToPath } from 'node:url';
 const PREMISE_LEADING_RE = /(잘못(?:을)?\s*인정|잘못(?:했|한\s*것)|부당하(?:게|지\s*않)|심각한\s*문제|당연히|명백히|부적절하지\s*않|갑질|가해\s*행위|비위\s*(?:행위|사실))/;
 // 종결 어미 기반 유도 표현은 중립적 인정·부인 병기 구간을 제외한 뒤 검사한다
 const ENDING_LEADING_RE = /(인정하(?:시|십니)?(?:죠|지요|나요|잖아요)|(?:맞|않|아니)(?:죠|지요|잖아요)|(?:셨|었|았|했|였)잖아요|한\s*것이\s*맞(?:습니까|나요|죠)|지\s*않(?:았|으셨)(?:습니까|나요|죠)|아니(?:었)?습니까|아닙니까|아닌가요)/;
+// 부인할 길을 함께 묻지 않은 「인정합니까?」, 부인·거짓말을 이미 정해 놓고 묻는 말, 사실이 아니라 생각을 묻는 말
+const ADMIT_ONLY_RE = /인정(?:합니까|하십니까|하세요|하시겠습니까)/;
+const PRESSING_RE = /(?:왜|계속(?:해서)?)\s*(?:그렇게\s*)?부인(?:만\s*)?(?:합니까|하(?:십니까|시나요|나요|세요|는|시는))|거짓말을?\s*(?:한|하신|하는|하시는)\s*(?:것(?!이?라)|이유|까닭|경위)/;
+const OPINION_RE = /어떻게\s*생각(?:합니까|하(?:십니까|시나요|나요|세요|시는지|는지))/;
+// 인용한 말을 실제로 했다고 정해 놓고 이유를 묻는 질문: 「"나가라"라고 말하게 된 이유는?」. 들은 말·진술 내용을 묻는 것은 제외
+const QUOTE_PREMISE_RE = /["“'‘][^"”'’\n]{2,}["”'’]\s*(?:이?라고|이?라는|고|는)\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌])[^.?？!\n"“”]){0,20}?(?:하게\s*된|한|했던|하신|하셨던)\s*(?:특별한\s*|구체적인\s*)?(?:이유|경위|까닭|목적|의도)/;
 // 의문사가 없는 예·아니요 질문을 「~죠?」「~지요?」「~아니에요?」로 맺으면 확인을 구하는 유도로 본다
 // (「참석하셨는지요?」「괜찮으신지요?」 같은 간접 의문은 제외)
 const TAG_ENDING_RE = /[가-힣]{0,2}(?:죠|(?<![는은인던신])지요|잖아요|아니에요|아녜요|아니야|아닌가요)(?=\s*(?:[?？.!]|$))/;
@@ -20,7 +26,10 @@ const INTERROGATIVE_RE = /언제(?![나든])|어디(?!까지나|든)|누구(?![�
 const OPEN_QUESTION_RE = /언제(?![나든])|어디(?!까지나|든)|누구(?![나든])|무엇(?!보다|이든|이나)|(?<![가-힣])왜(?:(?![가-힣])|(?=요|인지|냐고))|어떻게(?!든)|어떤|어느|무슨|얼마|몇/;
 const FORMAT_PREFIX_RE = /^[ \t]*(?:[-*][ \t]+|#{1,6}[ \t]+|\*\*)/;
 const ANSWER_LINE_RE = /(?:^|\n)[ \t]*(?:답|답변|A)\s*[：:]/i;
-const NEUTRAL_ADMIT_DENY_SPAN_RE = /(?:인정하(?:시|십니|십)?(?:까|ㅂ니까|나요)?[\s,·/]+(?:또는\s*|아니면\s*)?부인하(?:시|십니|십)?(?:까|ㅂ니까|나요)?|부인하(?:시|십니|십)?(?:까|ㅂ니까|나요)?[\s,·/]+(?:또는\s*|아니면\s*)?인정하(?:시|십니|십)?(?:까|ㅂ니까|나요)?)/g;
+// 인정·부인을 나란히 묻는 구간: 「인정합니까, 부인합니까」「인정하십니까 아니면 부인하십니까」
+const ASK_END = String.raw`(?:합니까|하(?:십니까|시나요|나요|세요|시겠습니까|시|십니|십)?)`;
+const ASK_OR = String.raw`[\s,，·/]+(?:(?:또는|아니면|혹은)\s*)?`;
+const NEUTRAL_ADMIT_DENY_SPAN_RE = new RegExp(`인정${ASK_END}${ASK_OR}부인${ASK_END}|부인${ASK_END}${ASK_OR}인정${ASK_END}`, 'g');
 const EMOTION_RE = /(기분이\s*어땠|심정이\s*어땠|생생하게\s*묘사|표정이\s*얼마나|얼마나\s*화|마음이\s*어땠|느낌을\s*자세히|(?:기분|심정|감정|느낌|마음)\s*(?:은|는|이|가)?\s*(?:어떠|어땠|어떻)|얼마나\s*(?:무서|두려|힘들|괴로|억울|불쾌|수치))/;
 const DOUBLE_QUOTE_RE = /["“][^"”]{2,}["”]/;
 // 작은따옴표 인용 발언('당장 나가라'라고 했습니까?)은 조직명('운영지원팀')과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
@@ -43,7 +52,7 @@ const MIN_Q_PER_ISSUE = 3;
 const MAX_Q_PER_ISSUE = 6;
 
 export function lintQA(text) {
-  const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').normalize('NFC');
   const issues = [];
   const blocks = clean.split(Q_SPLIT_RE).filter(Boolean);
   let qCount = 0;
@@ -86,11 +95,15 @@ export function lintQA(text) {
     //    「~죠?」 같은 확인형 종결은 의문사가 없는 예·아니요 질문일 때만)
     const premiseLead = unquoted.match(PREMISE_LEADING_RE);
     const neutralized = unquoted.replace(NEUTRAL_ADMIT_DENY_SPAN_RE, ' ');
-    const endingLead = premiseLead ? null : neutralized.match(ENDING_LEADING_RE);
+    const endingLead = premiseLead ? null : [ENDING_LEADING_RE, ADMIT_ONLY_RE, PRESSING_RE, OPINION_RE].map((re) => neutralized.match(re)).find(Boolean);
     const tagLead = premiseLead || endingLead || OPEN_QUESTION_RE.test(neutralized) ? null : neutralized.match(TAG_ENDING_RE);
     const lead = premiseLead || endingLead || tagLead;
     if (lead) {
       issues.push(`${label}: 유도·평가형 표현("${lead[0]}") — 결론을 전제하지 말고 사실·경위를 중립적으로 물으세요.`);
+    }
+    const quotePremise = qBody.match(QUOTE_PREMISE_RE);
+    if (quotePremise) {
+      issues.push(`${label}: 인용한 말을 했다고 전제한 질문. 그 말을 한 사실이 있는지 먼저 묻고, 이유·경위는 다음 문항으로 나누세요.`);
     }
     // 3. 감정·묘사 강요 검사
     const emo = unquoted.match(EMOTION_RE);
