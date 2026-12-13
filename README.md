@@ -3,7 +3,7 @@
 **지어내는 AI는 조사 보고서에 쓸 수 없습니다.**
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
-![Version](https://img.shields.io/badge/release-v0.2.0-green.svg)
+![Version](https://img.shields.io/badge/release-v0.2.1-green.svg)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 [![tests](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml/badge.svg)](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml)
 
@@ -30,7 +30,7 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
    ↓
 3. 보고서 작성      진술·증거 대조표 작성 → [필수 멈춤: 조사관 결정 파일 작성·게이트 검사] → 보고서 초안 완성
    ↓
-[제출 전] 초안의 근거 번호·인용문·날짜·판정 원문 대조 · 사내 규정 조항 실존·제목 대조 · [S001] 번호 일괄 제거
+[제출 전] 초안의 근거 번호·인용문·날짜·판정 원문 대조 · 사내 규정 조·항·호 실존·제목 대조 · [S001] 번호 일괄 제거
 ```
 
 ## 포함 스킬
@@ -102,7 +102,7 @@ node $G/check_draft.mjs --src tmp/신고서.indexed.md --src tmp/진술.indexed.
 `skills/evidence-matrix-report/references/org-profile.example.md`를 복사해 소속 기관명, 보고서 명칭, 조치 기준, 문체를 채워 함께 첨부하면 됩니다.
 
 **Q. AI가 사실관계를 잘못 판단하면 어떡하나요?**  
-이 도구는 조사관을 대신해 결론을 내리지 않습니다. 대조표 작성 후 반드시 멈춰 조사관의 판단 방향을 결정 파일로 받고(빈칸이 있으면 게이트가 3단계 입력을 만들지 않음), 초안의 근거 번호·인용문·날짜·판정을 원문·조사관 결정과 코드로 대조합니다. 요건 판단과 인용의 문맥은 사람이 확인합니다.
+이 도구는 조사관을 대신해 결론을 내리지 않습니다. 대조표 작성 후 반드시 멈춰 조사관의 판단 방향을 결정 파일로 받고(빈칸이 있으면 게이트가 3단계 입력을 만들지 않음), 초안의 근거 번호·인용문·날짜·판정을 원문·조사관 결정과 코드로 대조합니다. 인원·금액·시각·이름, 요건 판단과 인용의 문맥은 사람이 확인합니다.
 
 ## 보안 원칙 및 라이선스
 

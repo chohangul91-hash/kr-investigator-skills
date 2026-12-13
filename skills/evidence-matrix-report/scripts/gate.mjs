@@ -39,7 +39,7 @@ function readUtf8(file, what) {
     throw new UsageError(`${what}을(를) 읽지 못했습니다: ${file} (${err.code || err.message})`);
   }
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, '').replace(/\r\n?/g, '\n').normalize('NFC');
   } catch {
     throw new UsageError(`"${file}" 이(가) UTF-8 인코딩이 아닙니다. CP949(EUC-KR) 등으로 저장된 파일이면 UTF-8로 다시 저장해 주세요.`);
   }

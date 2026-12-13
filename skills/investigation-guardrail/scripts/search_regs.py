@@ -6,7 +6,7 @@
   python3 search_regs.py verify <규정파일.md> <보고서초안.md> [--external 법령명 ...] [--name 규정약칭 ...]
 
 verify 출력: [OK] 등록 확인 · [EXT] 외부 법령(검증 제외) · [CHECK] 확인 필요(타 규정·목록 밖 법령, 조문 제목 불일치)
-            · [WARN] 등록 규정에 없는 조문
+            · [WARN] 등록 규정에 없는 조문, 없는 항·호, 삭제된 조문 · [참고] 초안에서 조문 인용을 찾지 못함
 종료 코드: 0 통과 · 1 [CHECK] 또는 [WARN] 있음 · 2 사용법·파일·인코딩 오류
 """
 import argparse
@@ -14,6 +14,7 @@ import bisect
 import math
 import re
 import sys
+import unicodedata
 from collections import Counter
 
 # 조문 제목 괄호: 한 겹 중첩까지 허용("제3조(징계(경고 포함)의 기준)")
@@ -23,6 +24,30 @@ TITLE_PAT = r'[(（]((?:[^()（）\n]|[(（][^()（）\n]*[)）])+)[)）]'
 ARTICLE_HEAD_LINE_RE = re.compile(
     r'^(제\s*\d+\s*조(?:\s*의\s*\d+)?)\s*' + TITLE_PAT + r'(?:\s+\S.*)?$'
 )
+# 삭제된 조문: "제2조 삭제 <2025. 1. 1.>", "제3조(삭제)", "제4조(옛 제목) <삭제 2025. 1. 1.>". "제4조(삭제 요청) …"은 아니다
+DELETED_TAIL_PAT = r'[<〈《(（\[]?\s*삭\s*제\s*(?:[<〈《(（\[].*|[\d., ]*[>〉》)）\]]|\.)?$'
+DELETED_LINE_RE = re.compile(
+    r'^(제\s*\d+\s*조(?:\s*의\s*\d+)?)\s*(?:' + TITLE_PAT + r'\s*)?' + DELETED_TAIL_PAT
+)
+DELETED_TITLE_RE = re.compile(r'^\s*삭\s*제\s*$')
+# 조문 본문의 항(①)·호(1. 또는 2의2.)·목(가.) 머리. 호는 한 줄로 이어 붙은 것도 번호 차례가 맞으면 호로 본다
+ITEM_RE = re.compile(
+    r'(?P<h>[①-⑳㉑-㉟])'
+    r'|(?P<line>^[ \t]*)?(?<![\d.])(?<!\d\.[ \t])(?P<o>\d{1,2}(?:의\d{1,2})?)\.(?=\s)'
+    r'|^[ \t]*(?P<m>[가나다라마바사아자차카타파하])\.(?=\s)',
+    re.M
+)
+ITEM_DELETED_RE = re.compile(r'[ \t]*' + DELETED_TAIL_PAT, re.M)
+# 별표·별지 머리줄: 여기부터는 조문 본문이 아니므로 항·호를 읽지 않는다
+ANNEX_LINE_RE = re.compile(r'^[ \t#*]*(?:[■□◆][^\[\]\n]{0,40})?\[\s*별\s*[표지][^\]\n]{0,12}\]', re.M)
+# 인용의 항·호·목: 조 번호(제목) 바로 뒤에 이어질 때만 읽는다. "을 제7호증", "제1호가 목적으로"는 아니다
+CITE_ITEM_RE = re.compile(
+    r'(?P<sep>[ \t]*(?:,|·|ㆍ|및|와|과|또는|내지|부터|까지|~)[ \t]*)*[ \t]*'
+    r'(?:제[ \t]*(?P<n>\d+)[ \t]*(?P<unit>항|호(?!증|[ \t]*(?:서식|안건|의안))(?:[ \t]*의[ \t]*(?P<sub>\d+)(?!\d|[ \t]*[가-힣%]))?)'
+    r'|(?:제[ \t]*)?(?P<m>[가나다라마바사아자차카타파하])목(?!적|록|표|소리))'
+)
+# 초안에서 정한 줄임말: 「규정 이름」(이하 "조사규정"이라 한다)
+ALIAS_RE = re.compile(r'[(（][ \t]*이하[ \t]*["“\'‘「]([^"”\'’」\n]{2,30})["”\'’」]')
 # "부칙", "부칙 <제10호, 2026. 1. 1.>" 줄: 이후 조문은 본칙과 따로 관리한다(부칙 제1조가 본칙 제1조를 덮지 않게)
 APPENDIX_LINE_RE = re.compile(r'^부\s*칙(?:\s*[<〈《(（\[].*)?$')
 # 공백 포함 가지조문("제5조의 99")을 인식하되 "제5조의 3가지", "제5조의 12가지" 같은 수량·단위 표현은 본조("제5조")로 유지한다
@@ -71,6 +96,7 @@ APPENDIX_TAIL_RE = re.compile(r'(?<![가-힣A-Za-z0-9])부\s*칙\s*$')
 CONTINUE_RE = re.compile(
     r'^(?:[ \t]|,|·|및|와|과|또는|내지|부터|까지'
     r'|제[ \t]*\d+[ \t]*(?:항|호|목)(?:[ \t]*의[ \t]*\d+)?'
+    r'|(?:제[ \t]*)?[가-하]목'
     r'|[(（][^()（）\n]{1,40}[)）])*\Z'
 )
 TITLE_AFTER_RE = re.compile(r'[ \t]*' + TITLE_PAT)
@@ -85,10 +111,15 @@ def configure_stdio():
             pass
 
 
+def nfc(s):
+    # 자모가 풀린 한글(NFD, 맥에서 온 글·일부 PDF 추출 글)은 정규식이 하나도 못 읽어 "조문 0건"으로 지나가므로 합쳐서 본다
+    return unicodedata.normalize('NFC', s or '')
+
+
 def read_utf8_file(path):
     try:
         with open(path, encoding='utf-8-sig') as f:
-            return f.read()
+            return nfc(f.read())
     except UnicodeDecodeError:
         print(f'오류: "{path}" 파일이 UTF-8 인코딩이 아닙니다. UTF-8로 저장한 뒤 다시 시도해 주세요.', file=sys.stderr)
         sys.exit(2)
@@ -119,62 +150,141 @@ def strip_md_heading(line):
     s = line.strip()
     s = re.sub(r'^#{1,6}[ \t]+', '', s)
     if s.startswith('**') and s.endswith('**') and len(s) >= 4:
-        s = s[2:-2].strip()
-    return s
+        return s[2:-2].strip()
+    # 제목만 굵게 쓰고 본문을 같은 줄에 이은 조문: "**제8조(처분)** ① …"
+    s = re.sub(r'^\*\*([^*\n]+)\*\*(?=[①<〈])', r'\1 ', s)
+    return re.sub(r'^\*\*([^*\n]+)\*\*', r'\1', s)
 
 
 def article_key(no):
-    m = re.match(r'\uc81c(\d+)\uc870(?:\uc758(\d+))?$', no)
+    m = re.match(r'제(\d+)조(?:의(\d+))?$', no)
     return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
 
 def parse_articles(text):
-    """\uc870\ubb38 \ubaa9\ub85d. \uac01 \uc870\ubb38\uc740 {'no', 'title', 'part'('\ubcf8\uce59'|'\ubd80\uce59'), 'body', 'tokens'}
+    """조문 목록. 각 조문은 {'no', 'title', 'part'('본칙'|'부칙'), 'body', 'tokens', 'deleted'}
 
-    - "\ubd80\uce59" \uc904 \uc774\ud6c4 \uc870\ubb38\uc740 part='\ubd80\uce59'\uc73c\ub85c \ub530\ub85c \ub454\ub2e4.
-    - \ub9c8\ud06c\ub2e4\uc6b4 \uc81c\ubaa9(#, **)\uc774 \uc544\ub2cc "\uc81c\u25cb\uc870(\uc81c\ubaa9) \u2026" \uc904\uc740 \uc870 \ubc88\ud638\uac00 \uc55e \uc870\ubb38\ubcf4\ub2e4 \ud074 \ub54c(\ub610\ub294 \uc81c1\uc870\ub85c \uc0c8\ub85c \uc2dc\uc791\ud560 \ub54c)\ub9cc
-      \uc0c8 \uc870\ubb38\uc73c\ub85c \ubcf8\ub2e4. \ubcf8\ubb38 \uc904 \uccab\uba38\ub9ac\uc758 \uad50\ucc28\ucc38\uc870("\uc81c2\uc870(\uc815\uc758) \uc81c1\ud638\uc5d0 \ub530\ub978 \u2026")\uac00 \uc870\ubb38\uc744 \uc790\ub974\uc9c0 \uc54a\uac8c \ud55c\ub2e4.
+    - "부칙" 줄 이후 조문은 part='부칙'으로 따로 둔다.
+    - 삭제된 조문("제2조 삭제 <…>", "제3조(삭제)")은 deleted=True로 남겨, 인용하면 삭제된 조문이라고 알린다.
+    - 마크다운 제목(#, **)이 아닌 "제○조(제목) …" 줄은 조 번호가 앞 조문보다 클 때(또는 제1조로 새로 시작할 때)만
+      새 조문으로 본다. 본문 줄 첫머리의 교차참조("제2조(정의) 제1호에 따른 …")가 조문을 자르지 않게 한다.
     """
     clean = (text or '').lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
     lines = clean.split('\n')
     headers, stops = [], []
-    part, last_key = '\ubcf8\uce59', None
+    part, last_key = '본칙', None
     for idx, line in enumerate(lines):
         stripped = line.strip()
         candidate = strip_md_heading(line)
         if APPENDIX_LINE_RE.match(candidate):
-            part, last_key = '\ubd80\uce59', None
+            part, last_key = '부칙', None
             stops.append(idx)
             continue
-        m = ARTICLE_HEAD_LINE_RE.match(candidate)
+        dead = DELETED_LINE_RE.match(candidate)
+        m = dead or ARTICLE_HEAD_LINE_RE.match(candidate)
         if m:
             no = norm_no(m.group(1))
+            title = (m.group(2) or '').strip()
             key = article_key(no)
-            marked = stripped.startswith(('#', '**'))
+            marked = stripped.startswith('#') or (stripped.startswith('**') and stripped.endswith('**'))
             if marked or last_key is None or key > last_key or key == (1, 0):
-                headers.append((idx, no, m.group(2).strip(), part))
+                headers.append((idx, no, title, part, bool(dead or DELETED_TITLE_RE.match(title))))
                 stops.append(idx)
                 last_key = key
             continue
         if stripped.startswith('#'):
-            # \uc7a5\u00b7\uc808 \uc81c\ubaa9\uc774\ub098 \ub2e4\ub978 \ubb38\uc11c \uc81c\ubaa9: \uc870 \ubc88\ud638 \uc21c\uc11c \ud655\uc778\uc744 \uc0c8\ub85c \uc2dc\uc791
+            # 장·절 제목이나 다른 문서 제목: 조 번호 순서 확인을 새로 시작
             last_key = None
 
     articles = []
-    for line_idx, no, title, art_part in headers:
+    for line_idx, no, title, art_part, deleted in headers:
         pos = bisect.bisect_right(stops, line_idx)
         end_idx = stops[pos] if pos < len(stops) else len(lines)
         body = '\n'.join(lines[line_idx:end_idx]).strip()
-        articles.append({'no': no, 'title': title, 'part': art_part, 'body': body, 'tokens': bigrams(body)})
+        articles.append({'no': no, 'title': title, 'part': art_part, 'body': body, 'tokens': bigrams(body), 'deleted': deleted})
     return articles
 
 
+def article_items(body):
+    """조문 본문에 실제로 있는 (항, 호, 목) 묶음과, ①이 하나라도 있는지. 삭제된 항·호·목은 넣지 않는다"""
+    text = re.sub(r'^[ \t#*]*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:' + TITLE_PAT + r')?[ \t*]*', '', body, count=1)
+    annex = ANNEX_LINE_RE.search(text)
+    if annex:
+        text = text[:annex.start()]
+    if not re.search(r'^[ \t]*\d{1,2}\.\s', text, re.M):
+        text = re.sub(r'^([ \t]*\d{1,2})\)(?=\s)', r'\1.', text, flags=re.M)  # 호를 "1)"로 적은 규정
+    items, has_para = set(), False
+    h, o = '', ''
+    for m in ITEM_RE.finditer(text):
+        alive = not ITEM_DELETED_RE.match(text, m.end())
+        if m.group('h'):
+            ch = ord(m.group('h'))
+            h, o, has_para = str(ch - 0x245F if ch <= 0x2473 else ch - 0x3251 + 21), '', True
+            if alive:
+                items.add((h, '', ''))
+        elif m.group('o'):
+            if m.group('line') is None and m.start() > 0 and m.group('o') != str(int(re.match(r'\d*', o).group() or 0) + 1):
+                continue
+            o = m.group('o')
+            if alive:
+                items.add((h, o, ''))
+        elif alive:
+            items.add((h, o, m.group('m')))
+    return items, has_para
+
+
+def has_item(article, cited):
+    """인용한 (항, 호, 목)이 조문에 있는지. ①이 없는 조문은 전체가 제1항이다"""
+    if 'items' not in article:
+        article['items'] = article_items(article['body'])
+    items, has_para = article['items']
+    h, o, m = cited
+    if h and not has_para:
+        if h != '1':
+            return False
+        h = ''
+    if not o and not m:
+        return not h or (h, '', '') in items
+    return any((not h or ih == h) and (not o or io == o) and im == m for ih, io, im in items)
+
+
+def cited_items(text, pos):
+    """조 번호(제목) 바로 뒤에 이어진 항·호·목 묶음들: "제1항 제2호, 제3호" → [('1','2',''), ('1','3','')]"""
+    out, cur = [], None
+    while True:
+        m = CITE_ITEM_RE.match(text, pos)
+        if not m or (cur is None and m.group('sep')):
+            break
+        h, o = (cur[0], cur[1]) if cur else ('', '')
+        no = (m.group('n') or '') + (f"의{m.group('sub')}" if m.group('sub') else '')
+        if m.group('m'):
+            new, level = (h, o, m.group('m')), 2
+        elif m.group('unit').startswith('항'):
+            new, level = (no, '', ''), 0
+        else:
+            new, level = (h, no, ''), 1
+        # 이음말 없이 더 깊은 단계로 내려가면 앞 묶음을 늘린 것이고, 아니면 새 묶음이다
+        if cur and not m.group('sep') and not any(cur[level:]):
+            out[-1] = new
+        else:
+            out.append(new)
+        cur, pos = new, m.end()
+    return out
+
+
+def item_label(item):
+    h, o, m = item
+    o_label = re.sub(r'^(\d+)(?:의(\d+))?$', lambda x: f'제{x.group(1)}호' + (f'의{x.group(2)}' if x.group(2) else ''), o)
+    return ' '.join(x for x in (f'제{h}항' if h else '', o_label, f'{m}목' if m else '') if x)
+
+
 def article_label(a):
-    return f"\ubd80\uce59 {a['no']}" if a.get('part') == '\ubd80\uce59' else a['no']
+    return f"부칙 {a['no']}" if a.get('part') == '부칙' else a['no']
 
 
 def bm25_search(articles, query, k=5):
     q_tokens = bigrams(query)
+    articles = [a for a in articles if not a['deleted']]
     if not articles or not q_tokens or k < 1:
         return []
     n_docs = len(articles)
@@ -219,6 +329,14 @@ def match_external_law(core, extra_laws):
                 before_idx = len(base) - len(token) - 1
                 if before_idx < 0 or not re.match(r'[가-힣A-Za-z0-9]', base[before_idx]):
                     return f'{token} {sub}' if sub else token
+    # --external 로 받은 이름은 띄어쓰기·가운뎃점이 달라도 같은 이름으로 본다("조사감사규정" = "조사·감사 규정")
+    for law in extra_laws:
+        chars = [re.escape(c) for c in squash(law)]
+        if len(chars) < 2:
+            continue
+        m = re.search(r'(?<![가-힣A-Za-z0-9])「?' + r'[ \t·ㆍ・]*'.join(chars) + r'」?$', base)
+        if m:
+            return f'{m.group(0)} {sub}' if sub else m.group(0)
     m = EXT_SUFFIX_RE.search(trimmed)
     if m:
         return m.group(0).strip()
@@ -242,7 +360,7 @@ def reg_names(text, extra_names=()):
 
 
 def squash(s):
-    return re.sub(r'[\s「」]', '', s or '')
+    return re.sub(r'[\s「」·ㆍ・]', '', s or '')
 
 
 def is_self_name(core, names):
@@ -265,6 +383,26 @@ def is_self_name(core, names):
         if k >= 4 and k >= len(nn) * 0.6:
             return True
     return False
+
+
+def self_aliases(draft_text, names):
+    """초안이 등록 규정에 붙인 줄임말: 「… 조사 규정」(이하 "조사규정"이라 한다) → ['조사규정']"""
+    out = []
+    for m in ALIAS_RE.finditer(draft_text):
+        before = draft_text[max(0, m.start() - PREFIX_WINDOW):m.start()].rstrip()
+        alias = m.group(1).strip()
+        if LAW_NAME_TAIL_RE.search(before) and is_self_name(before, names) and LAW_SUFFIX_END_RE.search(alias):
+            if LAW_SUFFIX_END_RE.sub('', alias).strip():  # "규정"처럼 이름이 없는 줄임말은 어느 규정에나 붙으므로 쓰지 않는다
+                out.append(alias)
+    return out
+
+
+def ends_with_alias(core, aliases):
+    # 앞말이 꾸미면 다른 규정이다("감사규정"이라는 줄임말이 "자체감사규정", "자체 감사규정"에 맞지 않게).
+    # 문장 처음, 문장부호, 이음말, 조사 뒤에 온 것만 줄임말로 본다
+    s = re.sub(r'[」"”\'’\s]+$', '', core)
+    lead = r'(?:^|[^가-힣A-Za-z0-9·ㆍ\s]\s*|\n\s*|(?:[은는이가을를의에도와과로서고며면]|및|또는|따라|따른)[ \t]+)'
+    return any(re.search(lead + re.escape(a) + r'$', s) for a in aliases)
 
 
 def strip_connector(prefix):
@@ -290,7 +428,7 @@ def unknown_label(core, name_match):
     return ' '.join(head[-5:]) or name
 
 
-def classify_citation(prefix, extra_laws, self_names, last_law):
+def classify_citation(prefix, extra_laws, self_names, last_law, aliases=()):
     """((종류, 이름), 이름을_밝힌_인용인지)
 
     종류: 'ext' 외부 법령 · 'self' 등록 규정 본칙 · 'appendix' 등록 규정 부칙 · 'unknown' 목록 밖 법령·규정
@@ -299,7 +437,7 @@ def classify_citation(prefix, extra_laws, self_names, last_law):
     core = strip_connector(prefix)
     am = APPENDIX_TAIL_RE.search(core)
     if am:
-        (kind, label), named = classify_citation(core[:am.start()], extra_laws, self_names, last_law)
+        (kind, label), named = classify_citation(core[:am.start()], extra_laws, self_names, last_law, aliases)
         if kind in ('ext', 'unknown'):
             return (kind, f'{label} 부칙'), named
         return ('appendix', ''), named
@@ -323,7 +461,7 @@ def classify_citation(prefix, extra_laws, self_names, last_law):
         return ('self', ''), True
     name_match = LAW_NAME_TAIL_RE.search(core)
     if name_match:
-        if is_self_name(core, self_names):
+        if is_self_name(core, self_names) or ends_with_alias(core, aliases):
             return ('self', ''), True
         return ('unknown', unknown_label(core, name_match)), True
     return ('self', ''), False
@@ -334,11 +472,12 @@ def norm_title(s):
 
 
 def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
-    # 같은 조 번호가 여럿이면 먼저 나온 조문을 기준으로 한다(부칙은 따로)
+    # 같은 조 번호가 여럿이면 제목은 먼저 나온 조문을 기준으로 하고, 항·호는 어느 한 곳에 있으면 된다(부칙은 따로)
     tables = {'self': {}, 'appendix': {}}
     for a in articles:
-        tables['appendix' if a.get('part') == '부칙' else 'self'].setdefault(a['no'], a['title'])
-    found, external, missing, unknown, title_mismatch = [], [], [], [], []
+        tables['appendix' if a.get('part') == '부칙' else 'self'].setdefault(a['no'], []).append(a)
+    found, external, missing, unknown, title_mismatch, missing_items, deleted = [], [], [], [], [], [], []
+    aliases = self_aliases(draft_text, self_names)
 
     def add(items, item):
         if item not in items:
@@ -353,7 +492,7 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
             kind = prev_kind
         else:
             prefix = draft_text[max(0, m.start() - PREFIX_WINDOW):m.start()]
-            kind, named = classify_citation(prefix, extra_laws, self_names, last_law)
+            kind, named = classify_citation(prefix, extra_laws, self_names, last_law, aliases)
             if named:
                 last_law = kind
         prev_end, prev_kind = m.end(), kind
@@ -366,16 +505,26 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
             continue
         table = tables[kind[0]]
         label = f'부칙 {no}' if kind[0] == 'appendix' else no
-        if no not in table:
-            add(missing, label)
-            continue
-        # 제목을 함께 쓴 인용은 제목까지 맞아야 [OK]. 틀리면 [CHECK]에만 둔다
+        # 항·호까지 쓴 인용은 항·호까지 표시한다("제24조 제2항"). 무엇까지 확인했는지 보이게
         t = TITLE_AFTER_RE.match(draft_text, m.end())
-        if t and table[no] and norm_title(t.group(1)) != norm_title(table[no]):
-            add(title_mismatch, f'{label}({t.group(1)}) → 등록 제목 "{table[no]}"')
-        else:
-            add(found, label)
-    return found, external, missing, unknown, title_mismatch
+        items = cited_items(draft_text, t.end() if t else m.end())
+        labels = [f'{label} {item_label(x)}' for x in items] or [label]
+        if no not in table:
+            for x in labels:
+                add(missing, x)
+            continue
+        live = [a for a in table[no] if not a['deleted']]
+        if not live:
+            add(deleted, label)
+            continue
+        article = live[0]
+        # 제목을 함께 쓴 인용은 제목까지 맞아야 [OK]. 틀리면 [CHECK]에만 둔다
+        if t and article['title'] and norm_title(t.group(1)) != norm_title(article['title']):
+            add(title_mismatch, f'{label}({t.group(1)}) → 등록 제목 "{article["title"]}"')
+            continue
+        for x, text in zip(items or [None], labels):
+            add(found if x is None or any(has_item(a, x) for a in live) else missing_items, text)
+    return found, external, missing, unknown, title_mismatch, missing_items, deleted
 
 
 def main():
@@ -404,7 +553,7 @@ def main():
         sys.exit(2)
 
     if args.cmd == 'search':
-        hits = bm25_search(articles, args.query, args.k)
+        hits = bm25_search(articles, nfc(args.query), args.k)
         if not hits:
             print('관련 조문을 찾지 못했습니다.')
             return
@@ -415,12 +564,12 @@ def main():
             print()
     else:
         draft = read_utf8_file(args.draft_file)
-        found, external, missing, unknown, title_mismatch = verify_citations(
-            articles, draft, tuple(args.external), reg_names(reg_text, args.name)
+        found, external, missing, unknown, title_mismatch, missing_items, deleted = verify_citations(
+            articles, draft, tuple(nfc(x) for x in args.external), reg_names(reg_text, [nfc(x) for x in args.name])
         )
         print(
             f'검증 완료: 확인된 조문 {len(found)}건, 외부 법령(검증 제외) {len(external)}건, '
-            f'미등록 조문 {len(missing)}건, 확인 필요 {len(unknown) + len(title_mismatch)}건'
+            f'미등록 조문·항·호 {len(missing) + len(missing_items) + len(deleted)}건, 확인 필요 {len(unknown) + len(title_mismatch)}건'
         )
         if found:
             print('[OK] 등록 확인:', ', '.join(found))
@@ -432,7 +581,13 @@ def main():
             print('[CHECK] 조문 제목 불일치:', ', '.join(title_mismatch))
         if missing:
             print('[WARN] 등록 규정에 없는 조문:', ', '.join(missing))
-        if missing or unknown or title_mismatch:
+        if missing_items:
+            print('[WARN] 등록 규정에 없는 항·호:', ', '.join(missing_items))
+        if deleted:
+            print('[WARN] 삭제된 조문:', ', '.join(deleted))
+        if not CITE_RE.search(draft):
+            print('[참고] 초안에서 조문 인용(제○조)을 찾지 못했습니다.')
+        if missing or unknown or title_mismatch or missing_items or deleted:
             sys.exit(1)
 
 
