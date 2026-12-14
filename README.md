@@ -3,7 +3,7 @@
 **지어내는 AI는 조사 보고서에 쓸 수 없습니다.**
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
-![Version](https://img.shields.io/badge/release-v0.2.2-green.svg)
+![Version](https://img.shields.io/badge/release-v0.2.3-green.svg)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 [![tests](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml/badge.svg)](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml)
 
@@ -40,7 +40,7 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
 | `skills/case-intake-analyzer` | 두서없는 신고서·민원에서 쟁점(`I1`, `I2`…)과 시효·관할 점검 정리 | `references/intake-schema.md` |
 | `skills/statement-qa-designer` | 신고인·피신고인·참고인·서면 질문지 설계 및 5대 품질 자동 점검 | `references/qa-rules.md`, `scripts/lint_qa.mjs` |
 | `skills/evidence-matrix-report` | 진술 대조표 → 조사관 결론 체크포인트(결정 파일 게이트) → 보고서 작성 및 부분 재작성 | `references/org-profile.example.md`, `scripts/gate.mjs` |
-| `skills/investigation-guardrail` | 자료 투입 전 검사, 원문 줄 번호 부여·제거(위조 번호가 든 원본은 색인하지 않음), 초안 원문 대조 및 로컬 사내 규정 검색·조문 실존 검증 | `scripts/preflight.mjs`, `scripts/index_sentences.mjs`, `scripts/check_draft.mjs`, `scripts/search_regs.py` |
+| `skills/investigation-guardrail` | 자료 투입 전 검사, 원문 줄 번호 부여·제거(위조 번호가 든 원본은 색인하지 않음), 초안 원문 대조 및 로컬 사내 규정 검색·조문 실존 검증 | `references/cli-reference.md`, `scripts/preflight.mjs`, `scripts/index_sentences.mjs`, `scripts/check_draft.mjs`, `scripts/search_regs.py` |
 
 ## 설치 및 사용
 

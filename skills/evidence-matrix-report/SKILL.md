@@ -109,7 +109,7 @@ node <스킬_폴더>/scripts/gate.mjs <대조표.md> <decisions.json> --skill <�
 모델의 자가 점검은 근거가 되지 못하므로, 1단계 대조표와 3단계 초안을 낸 뒤 아래 검사기를 실행하고 지적이 0건이 될 때까지 고친다. 다시 쓰기는 2회로 제한하고, 그래도 지적이 남으면 조사관에게 넘긴다. 원문은 `investigation-guardrail`의 `index_sentences.mjs index --prefix …`로 자료마다 다른 접두어를 붙여 색인한 파일을 쓴다.
 
 ```bash
-node <investigation-guardrail_폴더>/scripts/check_draft.mjs --src 신고서.indexed.md --src 진술요지.indexed.md --decisions decisions.json 보고서초안.md
+node <investigation-guardrail_폴더>/scripts/check_draft.mjs --src 신고서.indexed.md --src 진술요지.indexed.md [--reg <규정파일.md>] --decisions decisions.json 보고서초안.md
 python3 <investigation-guardrail_폴더>/scripts/search_regs.py verify <규정파일.md> 보고서초안.md
 ```
 
