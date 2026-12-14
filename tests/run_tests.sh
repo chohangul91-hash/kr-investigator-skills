@@ -275,14 +275,15 @@ echo "[3/6] 한글·공백 경로 및 심링크 실행 테스트"
 mkdir -p "$TMP/바탕 화면"
 ln -s "$INDEX_JS" "$TMP/바탕 화면/index_link.mjs"
 ln -s "$LINT_JS" "$TMP/바탕 화면/lint_link.mjs"
-ln -s "$PREFLIGHT_JS" "$TMP/바탕 화면/preflight_link.mjs"
 ln -s "$GATE_JS" "$TMP/바탕 화면/gate_link.mjs"
-ln -s "$CHECK_JS" "$TMP/바탕 화면/check_link.mjs"
+# preflight·check_draft 는 같은 폴더의 index_sentences.mjs 를 불러오므로 디렉터리 단위로 연결(Windows Git Bash 는 복사로 동작)
+ln -s "$ROOT/skills/investigation-guardrail/scripts" "$TMP/바탕 화면/guardrail_scripts"
 SYM_IDX_OUT=$(printf '테스트 문장입니다.\n' | "$NODE_BIN" "$TMP/바탕 화면/index_link.mjs" index)
 echo "$SYM_IDX_OUT" | grep -q '^\[S001\] 테스트 문장입니다\.$'
 SYM_LINT_OUT=$(printf '문 1. 2026. 9. 18. 회의에 참석한 사실이 있습니까?\n답 :\n' | "$NODE_BIN" "$TMP/바탕 화면/lint_link.mjs")
 echo "$SYM_LINT_OUT" | grep -q '\[OK\]'
-assert_exit 0 "$NODE_BIN" "$TMP/바탕 화면/preflight_link.mjs" "$SAMPLE_CASE_1"
+assert_exit 0 "$NODE_BIN" "$TMP/바탕 화면/guardrail_scripts/preflight.mjs" "$SAMPLE_CASE_1"
+assert_exit 0 "$NODE_BIN" "$TMP/바탕 화면/guardrail_scripts/check_draft.mjs" --help
 assert_exit 0 "$NODE_BIN" "$TMP/바탕 화면/gate_link.mjs" "$ROOT/examples/synthetic-case/03_대조표.md" "$ROOT/examples/synthetic-case/04_decisions.json"
 
 echo "[4/6] 문답조서 문항 린터(lint_qa.mjs) 종료 코드·정확도·느린 파이프 테스트"
