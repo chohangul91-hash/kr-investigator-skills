@@ -103,8 +103,8 @@ function tokenIds(token) {
   return ids;
 }
 
-// 보이지 않는 제로폭 문자(복사·붙여넣기 혼입 또는 [S​002] 같은 표식 우회 탐지용)
-export const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
+// 보이지 않는 제어문자(제로폭·양방향 Bidi 제어문자 등 Unicode Cf)와 한글 채움문자([S​002], [S‎002] 우회 탐지용)
+export const ZERO_WIDTH_RE = /[\p{Cf}\u115F\u1160\u3164\uFFA0]/gu;
 export function stripZeroWidth(s) {
   return String(s || '').replace(ZERO_WIDTH_RE, '');
 }
@@ -210,10 +210,13 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
   const seen = new Map();
   const dup = [];
   for (const m of body) {
-    if (!m.leading || m.ids.length !== 1) continue;
-    const key = m.ids[0].num;
-    if (seen.has(key)) dup.push(seen.get(key), m.line);
-    else seen.set(key, m.line);
+    if (!m.leading) continue;
+    const expanded = expandCitation(m.token);
+    const ids = expanded.error ? m.ids : expanded.ids;
+    for (const { num } of ids) {
+      if (seen.has(num)) dup.push(seen.get(num), m.line);
+      else seen.set(num, m.line);
+    }
   }
   if (dup.length) {
     return `같은 번호의 표식이 여러 줄에 있습니다: ${formatLines(dup.sort((a, b) => a - b))}번째 줄. `
@@ -360,6 +363,10 @@ if (isDirectRun()) {
     const problem = checkExistingIds(input, { prefix: opts.prefix, append: opts.append });
     if (problem) {
       console.error(`오류: ${problem}`);
+      process.exit(1);
+    }
+    if (!lineStats(input).indexable) {
+      console.error('오류: 색인할 본문 줄이 없습니다. 빈 파일이거나 모든 줄이 제목·표·코드 블록입니다.');
       process.exit(1);
     }
   }

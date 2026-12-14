@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // 보고서 초안·대조표 원문 대조 CLI (외부 패키지 없음, Node 18+)
-// 사용법: node check_draft.mjs --src <색인본.md> [--src <색인본.md> ...] [--decisions decisions.json] <초안.md>
-// 점검: 근거 번호 실존 · 큰따옴표 인용문이 근거 줄(없으면 원문 전체)에 있는지 · 연월일 날짜가 원문에 있는지(표기가 달라도 같은 날로 봄)
-//       · Ⅲ 확인된 사실 줄의 근거 번호 · 판단 전 구간(사건 개요·대조표·확인된 사실)의 단정 표현
+// 사용법: node check_draft.mjs --src <색인본.md> [--src <색인본.md> ...] [--reg <규정.md> ...] [--decisions decisions.json] <초안.md>
+// 점검: 근거 번호 실존 · 큰따옴표/작은따옴표 발언 인용문이 근거 줄(없으면 원문 전체·--reg 규정)에 있는지 · 연월일 날짜가 원문에 있는지
+//       · Ⅲ 확인된 사실 줄(굵은 문장·표 데이터 행 포함)의 근거 번호 · 판단 전 구간의 단정 표현 · 보이지 않는 제어문자
 //       · --decisions: 쟁점별 「최종 판정:」·「조치 방향:」·제도개선 권고가 조사관 결정과 같은지
-// 종료 코드: 0 통과 · 1 지적 있음 · 2 사용법·파일·인코딩 오류(색인본이 아님, 자료 간 접두어 겹침 포함)
+// 종료 코드: 0 통과 · 1 지적 있음 · 2 사용법·파일·인코딩 오류(색인본이 아님, 자료 간 접두어 겹침, 미승인 잠정안 결정 파일 포함)
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { citationTokens, expandCitation, lineKinds, readIndexedLines } from './index_sentences.mjs';
+import { ZERO_WIDTH_RE, citationTokens, expandCitation, lineKinds, readIndexedLines, stripZeroWidth } from './index_sentences.mjs';
 
 // 허용값: evidence-matrix-report/scripts/gate.mjs 와 같아야 한다(tests/run_tests.sh 가 대조)
 export const TREATMENTS = ['본안', '부수 사항', '제외'];
@@ -32,8 +32,8 @@ const DATE_RANGE_END_RE = /^[ \t]*(?:\([^()\n]{1,5}\))?[ \t]*(?:부터|[~∼～�
 // 원문에 연도 없이 적힌 날짜: 「5. 15.」「5월 15일」
 const MONTH_DAY_RE = /(?<![\d.\-/])(\d{1,2})(?:\.[ \t]*(\d{1,2})\.(?![ \t]*\d)|[ \t]*월[ \t]*(\d{1,2})[ \t]*일)/g;
 const QUOTE_RE = /["“]([^"“”\n]{2,})["”]/g;
-// 작은따옴표·겹낫표 발언 인용('당장 사표 써라'라고 말하였다): 말하기 동사·인용 조사가 뒤따를 때만 대조
-const SPEECH_SINGLE_RE = /(?:['‘]([^'‘’\n]{2,})['’]|『([^『』\n]{2,})』)[ \t]*(?:이?라고|라는|고[ \t]*(?:말|발언|소리|폭언|지시|외치|욕설|답변|진술|보냈|보낸|적었|적은|했|하였|함))/g;
+// 작은따옴표·겹낫표 발언 인용('당장 사표 써라'라고 말하였다 / '…'며 소리쳤다): 말하기 동사·인용 조사가 뒤따를 때만 대조
+const SPEECH_SINGLE_RE = /(?:['‘]([^'‘’\n]{2,})['’]|『([^『』\n]{2,})』)[ \t]*(?:이?라(?:고|며|면서|는)|(?:고|며|면서)[ \t]*(?:말|발언|소리|폭언|지시|외치|욕설|답변|진술|주장|적시|전했|전한|물었|물은|요구|언급|표현|보냈|보낸|적었|적은|했|하였|함))/g;
 // 법령·규정 약칭 정의: 「… 규정」(이하 "조사규정"이라 한다)
 const ALIAS_QUOTE_RE = /(?:이하|약칭)[ \t]*["“][^"“”\n]{1,30}["”][ \t]*(?:이?라[ \t]*한다|라[ \t]*함)/g;
 // SKILL.md가 제시한 표준 고정 문구(사건 원문 직접 인용이 아님)
@@ -46,14 +46,18 @@ const IMP_NEGATE_RE = /(?:해당\s*없음|별도[^\n]{0,12}없|생략|권고\s*�
 // 판단 전 구간에서 혐의를 단정하는 표현(예시 수준. 사람 확인을 대신하지 못함)
 const ASSERT_RE = /(저질렀|일삼|갑질을?[ \t]*(?:했|하였)|가해자|명백히|틀림없)/;
 const HEADING_RE = /^(#{1,6})[ \t]+(.*)$/;
-const BOLD_LABEL_RE = /^(?:[-*+][ \t]+)?(?:\*\*[^*]+\*\*|__[^_]+__)[ \t]*[:：]?[ \t]*$/;
+// 짧은 독립 소제목 라벨(**미확인·다툼 사항**, **제도개선 권고:** 등). 글머리 굵은 문장(- **…다.**)은 본문 문장으로 본다
+const BOLD_LABEL_RE = /^(?:\*\*([^*]{1,30})\*\*|__([^_]{1,30})__)[ \t]*[:：]?[ \t]*$/;
+const TABLE_SEP_RE = /^\|[ \t:|\-]+\|?$/;
+const REG_CITE_HINT_RE = /제[ \t]*\d+[ \t]*조/;
 const THEMATIC_BREAK_RE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const VERDICT_LINE_RE = /^최종[ \t]*판정[ \t]*[:：][ \t]*(.*?)[ \t]*$/;
 const ACTION_LINE_RE = /^조치[ \t]*방향[ \t]*[:：][ \t]*(.*?)[ \t]*$/;
 
 const USAGE = [
-  '사용법: node check_draft.mjs --src <색인본.md> [--src <색인본.md> ...] [--decisions decisions.json] <초안.md>',
+  '사용법: node check_draft.mjs --src <색인본.md> [--src <색인본.md> ...] [--reg <규정.md> ...] [--decisions decisions.json] <초안.md>',
   '  --src        index_sentences.mjs index 로 색인한 원문. 자료가 여럿이면 자료마다 다른 --prefix 로 색인한 파일',
+  '  --reg        규정 원문 파일(선택, 여러 개 가능). 주면 초안의 규정 문구 인용도 원문과 대조',
   '  --decisions  gate.mjs 를 통과한 조사관 결정 파일. 주면 최종 판정·조치 방향·제도개선 권고도 대조',
   '  초안.md      보고서 초안 또는 1단계 대조표',
 ].join('\n');
@@ -122,8 +126,15 @@ function hasSegment(text, seg) {
 const label = (prefix, num) => `[${prefix ? `${prefix}-` : ''}S${String(num).padStart(3, '0')}]`;
 const prefixName = (prefix) => prefix || '접두어 없음';
 const withoutCode = (line) => line.replace(/`[^`]*`/g, ' ');
+const unwrapCode = (line) => line.replace(/`([^`\n]*)`/g, '$1');
 const withoutQuotes = (line) => line.replace(QUOTE_RE, ' ');
 const cleanFixedLine = (line) => line.replace(/[*`]/g, '').replace(/^[ \t]*(?:(?:[-+][ \t]+)|(?:>[ \t]*))*/, '').trim();
+function isBoldLabel(body) {
+  const m = body.match(BOLD_LABEL_RE);
+  if (!m) return false;
+  const inner = (m[1] ?? m[2]).trim();
+  return !/[.?!。]$/.test(inner) && !/(?:다|음|임|함|됨)$/.test(inner);
+}
 
 // 원문 색인본 → 접두어별 { 번호 → 원문 줄 }. 색인본이 아니거나 번호가 겹치면 UsageError
 export function loadSources(files) {
@@ -131,7 +142,7 @@ export function loadSources(files) {
   const dates = new Set();
   const monthDays = new Set();
   for (const file of files) {
-    const text = readUtf8(file, '원문 색인본');
+    const text = stripZeroWidth(readUtf8(file, '원문 색인본'));
     const entries = readIndexedLines(text);
     if (!entries.length) {
       throw new UsageError(`"${file}" 은(는) 색인본이 아닙니다. index_sentences.mjs index 로 색인한 파일을 --src 로 지정하세요.`);
@@ -169,11 +180,15 @@ export function loadSources(files) {
   return { sources, dates, monthDays };
 }
 
+export function loadRegulations(files) {
+  return files.map((file) => norm(stripZeroWidth(readUtf8(file, '규정 파일'))));
+}
+
 function quoteSegments(quote) {
   return norm(quote).split(/…|\.{3}/).map((seg) => seg.replace(/^[\s.,!?·]+|[\s.,!?·]+$/g, '')).filter((seg) => seg.length >= 2);
 }
 
-export function checkDraft(draftText, { sources, dates, monthDays = new Set() }, decisions = null) {
+export function checkDraft(draftText, { sources, dates, monthDays = new Set(), regTexts = [] }, decisions = null) {
   const issues = [];
   const notes = [];
   const lines = draftText.split('\n');
@@ -195,7 +210,12 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set() },
   lines.forEach((raw, idx) => {
     if (kinds[idx] !== 'body') return;
     const at = `${idx + 1}번째 줄`;
-    const heading = raw.match(HEADING_RE);
+    ZERO_WIDTH_RE.lastIndex = 0;
+    if (ZERO_WIDTH_RE.test(raw)) {
+      issues.push(`${at}: 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있음`);
+    }
+    const cleanRaw = stripZeroWidth(raw);
+    const heading = cleanRaw.match(HEADING_RE);
     if (heading) {
       const hasIssue = heading[2].match(/\[(I\d+)\]/);
       const isMajor = heading[1].length <= 2 || (heading[1].length === 3 && MAJOR_SECTION_RE.test(heading[2].trim()));
@@ -211,9 +231,10 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set() },
       }
       return;
     }
-    const line = withoutCode(raw);
-    const unsure = UNSURE_RE.test(raw);
-    const unsureDate = UNSURE_DATE_RE.test(raw);
+    const line = withoutCode(cleanRaw);
+    const textLine = unwrapCode(cleanRaw);
+    const unsure = UNSURE_RE.test(cleanRaw);
+    const unsureDate = UNSURE_DATE_RE.test(cleanRaw);
 
     // 1. 근거 번호 실존
     const cited = [];
@@ -236,32 +257,31 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set() },
       }
     }
 
-    // 2. 인용문: 근거 번호가 있으면 그 줄들에서, 없으면 원문 전체에서 찾는다(말줄임표로 나눈 조각마다)
-    const lineForQuotes = line.replace(ALIAS_QUOTE_RE, ' ');
+    // 2. 인용문: 근거 번호가 있으면 그 줄들에서, 없으면 원문 전체에서 찾는다(--reg 가 있으면 규정 원문도 허용)
+    const lineForQuotes = textLine.replace(ALIAS_QUOTE_RE, ' ');
     const pool = cited.length ? cited : allTexts;
-    for (const q of lineForQuotes.matchAll(QUOTE_RE)) {
-      const textQ = norm(q[1]);
-      if (BOILERPLATE_QUOTES.has(textQ)) continue;
-      quoteCount += 1;
-      const missing = quoteSegments(q[1]).filter((seg) => !pool.some((t) => hasSegment(t, seg)));
-      if (missing.length) {
-        issues.push(`${at}: 인용 "${textQ}" ${cited.length ? '이(가) 근거 번호 원문에 없음' : '이(가) 어느 원문에도 없음'}`);
+    const hasRegHint = !regTexts.length && REG_CITE_HINT_RE.test(textLine);
+    const checkQuote = (rawInner) => {
+      const textQ = norm(rawInner);
+      if (BOILERPLATE_QUOTES.has(textQ)) return;
+      const segs = quoteSegments(rawInner);
+      if (!segs.length) {
+        notes.push(`${at}: 짧은 인용 "${textQ}" 은(는) 2글자 미만이라 자동 대조하지 않았습니다. 원문을 직접 확인하세요.`);
+        return;
       }
-    }
-    for (const sq of lineForQuotes.replace(QUOTE_RE, ' ').matchAll(SPEECH_SINGLE_RE)) {
-      const inner = sq[1] ?? sq[2];
-      const textQ = norm(inner);
-      if (BOILERPLATE_QUOTES.has(textQ)) continue;
       quoteCount += 1;
-      const missing = quoteSegments(inner).filter((seg) => !pool.some((t) => hasSegment(t, seg)));
+      const missing = segs.filter((seg) => !pool.some((t) => hasSegment(t, seg)) && !regTexts.some((t) => hasSegment(t, seg)));
       if (missing.length) {
-        issues.push(`${at}: 인용 "${textQ}" ${cited.length ? '이(가) 근거 번호 원문에 없음' : '이(가) 어느 원문에도 없음'}`);
+        const hint = hasRegHint ? ' (규정 원문 인용이면 --reg <규정.md>를 함께 지정하세요)' : '';
+        issues.push(`${at}: 인용 "${textQ}" ${cited.length ? '이(가) 근거 번호 원문에 없음' : '이(가) 어느 원문에도 없음'}${hint}`);
       }
-    }
+    };
+    for (const q of lineForQuotes.matchAll(QUOTE_RE)) checkQuote(q[1]);
+    for (const sq of lineForQuotes.replace(QUOTE_RE, ' ').matchAll(SPEECH_SINGLE_RE)) checkQuote(sq[1] ?? sq[2]);
 
     // 3. 날짜: [확인 필요]·[보강 확인 필요]를 붙인 줄은 건너뜀([적용 조항 확인 필요]는 날짜 검사를 유지)
     if (!unsureDate) {
-      for (const d of findDates(line)) {
+      for (const d of findDates(textLine)) {
         dateCount += 1;
         if (d.invalid) { issues.push(`${at}: 날짜 ${d.raw} 은(는) 달력에 없는 날짜임`); continue; }
         if (dates.has(d.key)) continue;
@@ -270,10 +290,12 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set() },
       }
     }
 
-    // 4. Ⅲ 확인된 사실: 문장 줄마다 근거 번호(또는 확인 필요 표시)
-    const body = raw.trim();
-    const isProse = body && !body.startsWith('|') && !BOLD_LABEL_RE.test(body) && !THEMATIC_BREAK_RE.test(body);
-    if (/확인된 사실/.test(section) && isProse && !tokens.length && !unsure) {
+    // 4. Ⅲ 확인된 사실: 본문 문장·굵은 문장·표 데이터 행마다 근거 번호(또는 확인 필요 표시)
+    const body = cleanRaw.trim();
+    const isTableSep = body.startsWith('|') && TABLE_SEP_RE.test(body);
+    const isTableHeader = body.startsWith('|') && !isTableSep && TABLE_SEP_RE.test(stripZeroWidth(lines[idx + 1] || '').trim());
+    const isFactLine = body && !isTableSep && !isTableHeader && !isBoldLabel(body) && !THEMATIC_BREAK_RE.test(body);
+    if (/확인된 사실/.test(section) && isFactLine && !tokens.length && !unsure) {
       issues.push(`${at}: 확인된 사실인데 근거 번호가 없음`);
     }
 
@@ -284,7 +306,7 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set() },
     }
 
     // 6. 고정 줄: 최종 판정 · 조치 방향 · 불일치 표시 · 제도개선 권고
-    const fixed = cleanFixedLine(raw);
+    const fixed = cleanFixedLine(cleanRaw);
     const verdict = fixed.match(VERDICT_LINE_RE);
     if (verdict) {
       if (/사건 개요|대조표|확인된 사실/.test(section)) {
@@ -296,7 +318,7 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set() },
         orphanVerdicts.push(idx + 1);
       }
     }
-    if (issueId && raw.includes(MISMATCH_TAG)) held.add(issueId);
+    if (issueId && cleanRaw.includes(MISMATCH_TAG)) held.add(issueId);
     const action = fixed.match(ACTION_LINE_RE);
     if (action) actions.push({ value: action[1], line: idx + 1 });
     if (/조치/.test(section)) {
@@ -304,11 +326,11 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set() },
         if (IMP_NEGATE_RE.test(body)) improvement = false;
         pendingImprovementHead = false;
       }
-      if (raw.includes('제도개선')) {
-        if (IMP_NEGATE_RE.test(raw)) improvement = false;
+      if (cleanRaw.includes('제도개선')) {
+        if (IMP_NEGATE_RE.test(cleanRaw)) improvement = false;
         else {
           improvement = true;
-          if (BOLD_LABEL_RE.test(body)) pendingImprovementHead = true;
+          if (isBoldLabel(body)) pendingImprovementHead = true;
         }
       }
     }
@@ -342,7 +364,15 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set() },
     if (!actions.length) issues.push(`「조치 방향: …」 줄이 없음(Ⅴ 첫 줄에 「조치 방향: ${decisions.전체_조치}」)`);
     else if (actions.length > 1) issues.push(`「조치 방향: …」 줄이 ${actions.length}개(${actions.map((a) => a.line).join(', ')}번째 줄)`);
     for (const { value, line } of actions) {
-      if (value !== decisions.전체_조치) issues.push(`조치 방향 "${value}" 이(가) 조사관 지정 "${decisions.전체_조치}" 과(와) 다름(${line}번째 줄)`);
+      if (value === HOLD) {
+        if (held.size > 0) {
+          notes.push(`자료 불일치로 보류된 쟁점(${[...held].map((id) => `[${id}]`).join(', ')})이 있어 조치 방향을 보류함(${line}번째 줄). 조사관이 확인한 뒤 결정을 고치거나 보강하세요.`);
+        } else {
+          issues.push(`조치 방향 "보류"는 「${MISMATCH_TAG}」로 보류된 쟁점이 있을 때만 씀(${line}번째 줄)`);
+        }
+      } else if (value !== decisions.전체_조치) {
+        issues.push(`조치 방향 "${value}" 이(가) 조사관 지정 "${decisions.전체_조치}" 과(와) 다름(${line}번째 줄)`);
+      }
     }
     if (decisions.제도개선_권고 === true && !improvement) issues.push('제도개선 권고 병행으로 지정했는데 Ⅴ. 조치사항에 제도개선 권고가 없음');
     if (decisions.제도개선_권고 === false && improvement) issues.push('제도개선 권고 미병행으로 지정했는데 Ⅴ. 조치사항에 제도개선 권고가 있음');
@@ -359,24 +389,37 @@ function loadDecisions(file) {
   } catch (err) {
     throw new UsageError(`"${file}" 이 JSON 형식이 아닙니다(${err.message}). gate.mjs 로 먼저 검사하세요.`);
   }
-  const ok = dec && typeof dec === 'object' && dec.쟁점 && typeof dec.쟁점 === 'object' && !Array.isArray(dec.쟁점)
+  const allowDraft = dec && dec.잠정안_허용 === true;
+  const validAllowField = !dec || typeof dec !== 'object' || !('잠정안_허용' in dec) || typeof dec.잠정안_허용 === 'boolean';
+  const ok = dec && typeof dec === 'object' && validAllowField
+    && dec.쟁점 && typeof dec.쟁점 === 'object' && !Array.isArray(dec.쟁점)
     && Object.values(dec.쟁점).every((d) => d && typeof d === 'object' && TREATMENTS.includes(d.처리)
       && (d.처리 !== '본안' || VERDICTS.includes(d.결론)))
     && ACTIONS.includes(dec.전체_조치)
     && typeof dec.제도개선_권고 === 'boolean';
   if (!ok) throw new UsageError(`"${file}" 의 형식이 결정 파일과 다릅니다. gate.mjs 로 먼저 검사하세요.`);
+  const usesProvisional = dec.전체_조치 === ACTIONS[0]
+    || Object.values(dec.쟁점).some((d) => d.처리 === '본안' && d.결론 === VERDICTS[0]);
+  if (usesProvisional && !allowDraft) {
+    throw new UsageError(`"${file}" 에 AI 잠정 의견·잠정안이 들어 있으나 "잠정안_허용": true 가 아닙니다. gate.mjs 로 먼저 검사하세요.`);
+  }
   return dec;
 }
 
 function parseArgs(argv) {
-  const opts = { src: [], decisions: '', files: [] };
+  const opts = { src: [], reg: [], decisions: '', files: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
-    else if (arg === '--src' || arg === '--decisions') {
+    else if (arg === '--src' || arg === '--reg' || arg === '--decisions') {
       if (i + 1 >= argv.length) return { error: true };
       if (arg === '--src') opts.src.push(argv[++i]);
+      else if (arg === '--reg') opts.reg.push(argv[++i]);
       else opts.decisions = argv[++i];
+    } else if (arg.startsWith('--reg=')) {
+      const v = arg.slice('--reg='.length);
+      if (!v) return { error: true };
+      opts.reg.push(v);
     } else if (arg.startsWith('-')) return { error: true };
     else opts.files.push(arg);
   }
@@ -393,6 +436,7 @@ function main() {
   let draft;
   try {
     loaded = loadSources(opts.src);
+    loaded.regTexts = loadRegulations(opts.reg);
     if (opts.decisions) decisions = loadDecisions(opts.decisions);
     draft = readUtf8(opts.files[0], '초안');
   } catch (err) {

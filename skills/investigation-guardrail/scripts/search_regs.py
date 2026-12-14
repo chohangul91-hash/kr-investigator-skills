@@ -35,22 +35,27 @@ DELETED_LINE_RE = re.compile(
     r'^(제\s*\d+\s*조(?:\s*의\s*\d+)?)\s*(?:' + REG_TITLE_PAT + r'\s*)?' + DELETED_TAIL_PAT
 )
 DELETED_TITLE_RE = re.compile(r'^\s*삭\s*제\s*$')
-# 조문 본문의 항(①)·호(1. 또는 2의2.)·목(가.) 머리. 호는 한 줄로 이어 붙은 것도 번호 차례가 맞으면 호로 본다
+# 조문 본문의 항(①)·호(1. 또는 2의2.)·목(가.) 머리. 호·목은 한 줄로 이어 붙은 것도 차례가 맞으면 인정한다
+MOK_ORDER = '가나다라마바사아자차카타파하'
 ITEM_RE = re.compile(
     r'(?P<h>[①-⑳㉑-㉟])'
     r'|(?P<line>^[ \t]*)?(?<![\d.])(?<!\d\.[ \t])(?P<o>\d{1,2}(?:의\d{1,2})?)\.(?=\s)'
-    r'|^[ \t]*(?P<m>[가나다라마바사아자차카타파하])\.(?=\s)',
+    r'|(?P<mline>^[ \t]*)?(?<![가-힣A-Za-z0-9.])(?P<m>[가나다라마바사아자차카타파하])\.(?=\s)',
     re.M
 )
 ITEM_DELETED_RE = re.compile(
     r'[ \t]*[<〈《(（\[]?\s*삭\s*제\s*(?:[<〈《(（\[][^>〉》)）\]\n]*[>〉》)）\]]|[\d., ]*[>〉》)）\]]|\.)?'
     r'(?=[ \t]*(?:[①-⑳㉑-㉟]|\d{1,2}(?:의\d{1,2})?\.\s|\n|$))'
 )
-# 별표·별지 머리줄: 여기부터는 조문 본문이 아니므로 항·호를 읽지 않는다
+# 별표·별지 머리줄: 여기부터는 조문 본문이 아니므로 본문 파싱과 항·호 추출을 멈춘다
 ANNEX_LINE_RE = re.compile(r'^[ \t#*]*(?:[■□◆][^\[\]\n]{0,40})?\[\s*별\s*[표지][^\]\n]{0,12}\]', re.M)
-# 인용의 항·호·목: 조 번호(제목) 바로 뒤에 이어질 때만 읽는다. "을 제7호증", "제1호가 목적으로", "제1호의 2배"는 아니다
+# 인용의 항·호·목: 조 번호(제목) 바로 뒤에 이어질 때만 읽는다(단서·본문·전단·후단·의 뒤 이어진 항·호·목 포함).
+# "을 제7호증", "제1호가 목적으로", "제1호의 2배"는 아니다
+CITE_MOD_PAT = r'(?:단서|본문|전단|후단|각[ \t]*호[ \t]*외의[ \t]*부분)'
 CITE_ITEM_RE = re.compile(
-    r'(?P<sep>[ \t]*(?:,|·|ㆍ|및|와|과|또는|내지|부터|까지|~)[ \t]*)*[ \t]*'
+    r'(?:[ \t]*' + CITE_MOD_PAT + r')*'
+    r'(?P<sep>(?:[ \t]*(?:,|·|ㆍ|및|와|과|또는|내지|부터|까지|~))+)?'
+    r'(?:[ \t]*(?:' + CITE_MOD_PAT + r'|의))*[ \t]*'
     r'(?:제[ \t]*(?P<n>\d+)[ \t]*(?P<unit>항|호(?!증|[ \t]*(?:서식|안건|의안))(?:[ \t]*의[ \t]*(?P<sub>\d+)(?!\d|[ \t]*(?:가지|개|건|명|회|차|항|호|일|월|년|원|배|번|분의|%)))?)'
     r'|(?:제[ \t]*)?(?P<m>[가나다라마바사아자차카타파하])목(?!적|록|표|소리))'
 )
@@ -123,9 +128,17 @@ def configure_stdio():
             pass
 
 
+INVISIBLE_FILLERS = frozenset(('\u115f', '\u1160', '\u3164', '\uffa0'))
+
+
+def strip_invisible(s):
+    # 보이지 않는 제어문자(제로폭·양방향 Bidi 제어문자 등 Unicode Cf)와 한글 채움문자 제거
+    return ''.join(ch for ch in (s or '') if unicodedata.category(ch) != 'Cf' and ch not in INVISIBLE_FILLERS)
+
+
 def nfc(s):
-    # 자모가 풀린 한글(NFD, 맥에서 온 글·일부 PDF 추출 글)은 정규식이 하나도 못 읽어 "조문 0건"으로 지나가므로 합쳐서 본다
-    return unicodedata.normalize('NFC', s or '')
+    # 보이지 않는 제어문자 제거 후 자모가 풀린 한글(NFD)을 NFC로 합쳐 정규식 우회를 막는다
+    return unicodedata.normalize('NFC', strip_invisible(s))
 
 
 def read_utf8_file(path):
@@ -181,17 +194,24 @@ def parse_articles(text):
     - 마크다운 제목(#, **)이 아닌 "제○조(제목) …" 줄은 교차참조("제15조(예외) 제1항에…")를 걸러내고,
       앞 조문보다 번호가 크게 뛰었다가 뒤에서 이전 연번이 이어지면(단발성 교차참조) 새 조문으로 보지 않는다.
     """
-    clean = (text or '').lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
+    clean = nfc(text).lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
     lines = clean.split('\n')
     raw_cands, stops = [], []
-    part, sec_id = '본칙', 0
+    part, sec_id, in_annex = '본칙', 0, False
     for idx, line in enumerate(lines):
         stripped = line.strip()
         candidate = strip_md_heading(line)
         if APPENDIX_LINE_RE.match(candidate):
             part = '부칙'
             sec_id += 1
+            in_annex = False
             stops.append(idx)
+            continue
+        if ANNEX_LINE_RE.match(line):
+            in_annex = True
+            stops.append(idx)
+            continue
+        if in_annex:
             continue
         dead = DELETED_LINE_RE.match(candidate)
         m = dead or ARTICLE_HEAD_LINE_RE.match(candidate)
@@ -243,12 +263,12 @@ def article_items(body):
     if not re.search(r'^[ \t]*\d{1,2}\.\s', text, re.M):
         text = re.sub(r'^([ \t]*\d{1,2})\)(?=\s)', r'\1.', text, flags=re.M)  # 호를 "1)"로 적은 규정
     items, has_para = set(), False
-    h, o = '', ''
+    h, o, cur_m = '', '', ''
     for m in ITEM_RE.finditer(text):
         alive = not ITEM_DELETED_RE.match(text, m.end())
         if m.group('h'):
             ch = ord(m.group('h'))
-            h, o, has_para = str(ch - 0x245F if ch <= 0x2473 else ch - 0x3251 + 21), '', True
+            h, o, cur_m, has_para = str(ch - 0x245F if ch <= 0x2473 else ch - 0x3251 + 21), '', '', True
             if alive:
                 items.add((h, '', ''))
         elif m.group('o'):
@@ -263,11 +283,20 @@ def article_items(body):
                 )
                 if not ok_seq:
                     continue
-            o = cur_o
+            o, cur_m = cur_o, ''
             if alive:
                 items.add((h, o, ''))
-        elif alive:
-            items.add((h, o, m.group('m')))
+        else:
+            mk = m.group('m')
+            if m.group('mline') is None and m.start() > 0:
+                if not o:
+                    continue
+                ok_mok = (mk == '가') if not cur_m else (MOK_ORDER.index(mk) == MOK_ORDER.index(cur_m) + 1)
+                if not ok_mok:
+                    continue
+            cur_m = mk
+            if alive:
+                items.add((h, o, mk))
     return items, has_para
 
 
@@ -384,13 +413,13 @@ def match_external_law(core, extra_laws):
 def reg_names(text, extra_names=()):
     """등록 규정 자신의 이름: 첫 줄 제목(# 제목, 또는 규정·규칙 등으로 끝나는 첫 줄) + --name 으로 받은 별칭"""
     names = [n.strip() for n in extra_names if n.strip()]
-    for line in (text or '').lstrip('﻿').splitlines():
+    for line in (text or '').lstrip('\ufeff').splitlines():
         s = line.strip()
         if not s:
             continue
         t = strip_md_heading(s)
         if not ARTICLE_HEAD_LINE_RE.match(t):
-            title = re.sub(r'\s*[(（\[][^)）\]]*[)）\]]\s*$', '', t).strip()
+            title = re.sub(r'(?:\s*[(（\[][^)）\]]*[)）\]])+\s*$', '', t).strip()
             if title and (s.startswith('#') or LAW_SUFFIX_END_RE.search(title)):
                 names.append(title)
         break
@@ -401,10 +430,75 @@ def squash(s):
     return re.sub(r'[\s「」·ㆍ・]', '', s or '')
 
 
-SELF_LEAD_PAT = (
-    r'(?:^|[^가-힣A-Za-z0-9·ㆍ\s]\s*|\n\s*'
-    r'|(?:[은는이가을를의에도와과로서고며면]|및|또는|따라|따른|위|상기|해당|본|이|경우|때|위해|대해|관해|관련|이후|이전|당시|결과|직접|모두|각|다만|또한|한편|즉)[ \t]+)'
+# 자기 규정명/약칭 앞에 올 수 있는 독립 접속어·지시어·부사(정확 일치만 허용: "비위"→"위", "기본"→"본" 오매칭 차단)
+SELF_LEAD_WORDS = frozenset((
+    '및', '또는', '따라', '따른', '의한', '정한', '정하는', '규정한', '규정된',
+    '위', '상기', '해당', '본', '이', '그', '경우', '때', '위해', '위한',
+    '대해', '대한', '관해', '관한', '관련', '이후', '이전', '당시', '결과',
+    '직접', '모두', '각', '다만', '또한', '한편', '즉', '특히', '우선', '먼저',
+    '다시', '이미', '함께', '이는', '이를', '이에', '그가', '그는', '그를',
+))
+SELF_LEAD_SUFFIXES = (
+    '에서', '에게', '에는', '에도', '에만', '부터', '까지', '으로', '으로서', '으로써',
+    '보다', '처럼', '같이', '마저', '조차', '하며', '하고', '되고', '이고', '있고', '없고',
+    '하여', '되어', '하면', '되면', '이면', '으면', '으며', '면서', '해서', '라서', '따르면',
+    '법과', '법와', '규정과', '규칙과',
 )
+
+
+def is_hangul(ch):
+    return 0xAC00 <= ord(ch) <= 0xD7A3
+
+
+def has_batchim(ch):
+    return is_hangul(ch) and (ord(ch) - 0xAC00) % 28 != 0
+
+
+def no_batchim(ch):
+    return is_hangul(ch) and (ord(ch) - 0xAC00) % 28 == 0
+
+
+def has_valid_self_lead(before):
+    """자기 규정 이름(또는 약칭) 바로 앞이 타 규정 수식어가 아닌 문장 경계인지 확인한다."""
+    if not before or before.endswith('\n'):
+        return True
+    if not re.search(r'[ \t]+$', before):
+        return not re.search(r'[가-힣A-Za-z0-9·ㆍ]$', before)
+    trimmed = before.rstrip(' \t')
+    if not trimmed or trimmed.endswith('\n'):
+        return True
+    if not re.search(r'[가-힣A-Za-z0-9·ㆍ]$', trimmed):
+        return True
+    m = re.search(r'([가-힣A-Za-z0-9]+)$', trimmed)
+    if not m:
+        return False
+    word = m.group(1)
+    if word in SELF_LEAD_WORDS:
+        return True
+    if any(word.endswith(suf) for suf in SELF_LEAD_SUFFIXES):
+        return True
+    last = word[-1]
+    if len(word) >= 2:
+        prev = word[-2]
+        if last == '을' and has_batchim(prev):
+            return True
+        if last == '를' and no_batchim(prev):
+            return True
+        if last == '에' and is_hangul(prev):
+            return True
+    if len(word) >= 3:
+        prev = word[-2]
+        if last == '은' and has_batchim(prev):
+            return True
+        if last == '는' and no_batchim(prev):
+            return True
+        if last == '이' and has_batchim(prev):
+            return True
+        if last == '가' and no_batchim(prev):
+            return True
+        if last == '며' and is_hangul(prev):
+            return True
+    return False
 
 
 def is_self_name(core, names):
@@ -412,7 +506,7 @@ def is_self_name(core, names):
 
     전체 이름(또는 --name 별칭)과 앞 경계를 포함해 일치하거나, 앞 단어(기관명 등)를 뺀
     5자 이상·전체 60% 이상 접미사가 앞 경계와 함께 일치할 때만 자기 규정으로 본다.
-    "감사 규정"에 "자체감사규정"이, "인사 관리 규정"에 "보안 관리 규정"이 맞지 않게 막는다.
+    "감사 규정"에 "자체감사규정"·"국가 감사 규정"이, "인사 관리 규정"에 "보안 관리 규정"이 맞지 않게 막는다.
     """
     s = re.sub(r'[」"”\'’\s]+$', '', core or '')
     for name in names:
@@ -427,7 +521,8 @@ def is_self_name(core, names):
                 cands.append(sub)
         for cand in cands:
             flex = r'[ \t·ㆍ・]*'.join(re.escape(c) for c in cand)
-            if re.search(SELF_LEAD_PAT + flex + r'$', s):
+            m = re.search(flex + r'$', s)
+            if m and has_valid_self_lead(s[:m.start()]):
                 return True
     return False
 
@@ -445,11 +540,17 @@ def self_aliases(draft_text, names):
 
 
 def ends_with_alias(core, aliases):
-    # 앞말이 꾸미면 다른 규정이다("감사규정"이라는 줄임말이 "자체감사규정", "자체 감사규정"에 맞지 않게).
-    # 문장 처음, 문장부호, 이음말, 조사 뒤에 온 것만 줄임말로 본다
-    s = re.sub(r'[」"”\'’\s]+$', '', core)
-    lead = r'(?:^|[^가-힣A-Za-z0-9·ㆍ\s]\s*|\n\s*|(?:[은는이가을를의에도와과로서고며면]|및|또는|따라|따른)[ \t]+)'
-    return any(re.search(lead + re.escape(a) + r'$', s) for a in aliases)
+    # 앞말이 꾸미면 다른 규정이다("감사규정"이라는 줄임말이 "자체감사규정", "국가 감사규정"에 맞지 않게).
+    s = re.sub(r'[」"”\'’\s]+$', '', core or '')
+    for a in aliases:
+        na = squash(a)
+        if len(na) < 2:
+            continue
+        flex = r'[ \t·ㆍ・]*'.join(re.escape(c) for c in na)
+        m = re.search(flex + r'$', s)
+        if m and has_valid_self_lead(s[:m.start()]):
+            return True
+    return False
 
 
 def strip_connector(prefix):
@@ -521,7 +622,8 @@ def norm_title(s):
 
 
 def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
-    # 같은 조 번호가 여럿이면 제목은 먼저 나온 조문을 기준으로 하고, 항·호는 어느 한 곳에 있으면 된다(부칙은 따로)
+    # 같은 조 번호가 여럿이면(예: 복수 부칙) 제목이 맞는 조문이 있으면 [OK], 항·호도 일치 후보군에서 확인한다(부칙은 따로)
+    draft_text = nfc(draft_text)
     tables = {'self': {}, 'appendix': {}}
     for a in articles:
         tables['appendix' if a.get('part') == '부칙' else 'self'].setdefault(a['no'], []).append(a)
@@ -566,13 +668,20 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
         if not live:
             add(deleted, label)
             continue
-        article = live[0]
-        # 제목을 함께 쓴 인용은 제목까지 맞아야 [OK]. 틀리면 [CHECK]에만 둔다("제5조(이하 같다)" 같은 관용 괄호는 제외)
-        if t and article['title'] and not NON_TITLE_PAREN_RE.match(t.group(1).strip()) and norm_title(t.group(1)) != norm_title(article['title']):
-            add(title_mismatch, f'{label}({t.group(1)}) → 등록 제목 "{article["title"]}"')
-            continue
+        # 제목을 함께 쓴 인용은 같은 번호 조문 중 제목이 일치하는 조문이 있어야 [OK]. 틀리면 [CHECK]에만 둔다("제5조(이하 같다)" 같은 관용 괄호는 제외)
+        candidates = live
+        if t and not NON_TITLE_PAREN_RE.match(t.group(1).strip()):
+            titled = [a for a in live if a['title']]
+            if titled:
+                wanted = norm_title(t.group(1))
+                matched = [a for a in titled if norm_title(a['title']) == wanted]
+                if not matched:
+                    reg_titles = ' / '.join(dict.fromkeys(f'"{a["title"]}"' for a in titled))
+                    add(title_mismatch, f'{label}({t.group(1)}) → 등록 제목 {reg_titles}')
+                    continue
+                candidates = matched
         for x, text in zip(items or [None], labels):
-            add(found if x is None or any(has_item(a, x) for a in live) else missing_items, text)
+            add(found if x is None or any(has_item(a, x) for a in candidates) else missing_items, text)
     return found, external, missing, unknown, title_mismatch, missing_items, deleted
 
 
@@ -584,6 +693,7 @@ def main():
     ps.add_argument('reg_file')
     ps.add_argument('query')
     ps.add_argument('-k', type=int, default=5)
+    ps.add_argument('--max-chars', type=int, default=0, help='조문당 최대 출력 글자 수(0이면 제한 없음)')
     pv = sub.add_parser('verify')
     pv.add_argument('reg_file')
     pv.add_argument('draft_file')
@@ -593,6 +703,9 @@ def main():
 
     if args.cmd == 'search' and args.k < 1:
         print('오류: -k 값은 1 이상이어야 합니다.', file=sys.stderr)
+        sys.exit(2)
+    if args.cmd == 'search' and args.max_chars < 0:
+        print('오류: --max-chars 값은 0 이상이어야 합니다.', file=sys.stderr)
         sys.exit(2)
 
     reg_text = read_utf8_file(args.reg_file)
@@ -609,7 +722,12 @@ def main():
         for a in hits:
             head = f"{article_label(a)}({a['title']})" if a['title'] else article_label(a)
             print(f'=== {head} ===')
-            print(a['body'])
+            body = a['body']
+            if args.max_chars and len(body) > args.max_chars:
+                print(body[:args.max_chars].rstrip())
+                print(f'... [생략: 전체 {len(body)}자 중 앞 {args.max_chars}자만 표시]')
+            else:
+                print(body)
             print()
     else:
         draft = read_utf8_file(args.draft_file)
