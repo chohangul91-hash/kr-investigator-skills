@@ -103,12 +103,19 @@ function tokenIds(token) {
   return ids;
 }
 
-// 줄마다 들어 있는 [S…] 표식(코드 블록·머리말 포함). line 은 1부터
+// 보이지 않는 제로폭 문자(복사·붙여넣기 혼입 또는 [S​002] 같은 표식 우회 탐지용)
+export const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
+export function stripZeroWidth(s) {
+  return String(s || '').replace(ZERO_WIDTH_RE, '');
+}
+
+// 줄마다 들어 있는 [S…] 표식(코드 블록·머리말 포함, 제로폭 문자 우회 포함). line 은 1부터
 export function findIdMarkers(text) {
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
   const found = [];
-  lines.forEach((line, idx) => {
+  lines.forEach((rawLine, idx) => {
+    const line = stripZeroWidth(rawLine);
     const lead = line.match(/^[ \t]*/)[0].length;
     for (const m of line.matchAll(ANY_CITE_BLOCK_RE)) {
       found.push({ line: idx + 1, kind: kinds[idx], leading: m.index === lead, token: m[0], ids: tokenIds(m[0]) });

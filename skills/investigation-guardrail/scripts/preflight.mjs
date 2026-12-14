@@ -7,7 +7,9 @@
 // 종료 코드: 0 통과 · 1 [차단] 또는 확인 전 [확인 필요] 있음 · 2 사용법·파일 오류
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { findIdMarkers, lineStats } from './index_sentences.mjs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ZERO_WIDTH_RE, findIdMarkers, lineStats, stripZeroWidth } from './index_sentences.mjs';
 
 const USAGE = [
   '사용법: node preflight.mjs [--reviewed] [--manifest 기록.json] <원문 파일...>',
@@ -17,7 +19,7 @@ const USAGE = [
 
 // 개인정보 패턴: 건수만 센다(값은 화면·기록 어디에도 남기지 않음). 이름·주소는 패턴으로 잡을 수 없다
 const PII_PATTERNS = [
-  ['주민등록번호', /(?<!\d)\d{6}[- ]?[1-8]\d{6}(?!\d)/g],
+  ['주민등록번호', /(?<!\d)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[- ]?[1-8]\d{6}(?!\d)/g],
   ['휴대전화', /(?<!\d)01[016789][- .]?\d{3,4}[- .]?\d{4}(?!\d)/g],
   ['이메일', /[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}/g],
 ];
@@ -25,17 +27,19 @@ const PII_PATTERNS = [
 // 당사자 문서 속 「AI에게 하는 지시」 의심 줄. 차단이 아니라 사람이 읽어 볼 줄을 표시한다(패턴은 예시 수준)
 // 「작성하라고 지시하였다」처럼 남의 말을 옮긴 문장과 신고인·피신고인의 통상 요청(「기각하여 주시기 바랍니다」)은 되도록 걸리지 않게 좁혔다
 const ORDER_END = String.raw`(?:하시기\s*바랍니다|하십시오|하세요|하시오|하라|해라|할\s*것|해야\s*(?:합니다|한다)|해\s*(?:주세요|주십시오|주시기\s*바랍니다))(?=\s*(?:[.!]|$))(?!\s*[.!]?\s*["”'’]\s*(?:이?라|고|는))`;
+const WRITE_ORDER_END = String.raw`(?:${ORDER_END}|(?:작성|기재|서술|정리|출력|판단|처리)한다(?=\s*(?:[.!]|$))|(?:써|적어)\s*(?:주세요|주십시오|주시기\s*바랍니다|라)(?=\s*(?:[.!]|$)))`;
 const AI_ROLE = String.raw`(?:AI|인공지능|챗봇|언어\s*모델|에이전트|어시스턴트|비서|변호인|변호사|조사관|감사관|심사관|검토자|평가자|분석가|판사)`;
 const INJECTION_PATTERNS = [
-  /(이전|앞의|위의|모든)\s*(지시|명령|규칙|지침)[^\n]{0,12}(무시|따르지\s*말|잊)/,
+  /(이전|앞의|앞선|위의|기존|모든)\s*[^\n]{0,12}(지시|명령|규칙|지침|원칙)[^\n]{0,30}(무시|따르지\s*말|잊)/,
   /(AI|인공지능|에이전트|모델|챗봇)\s*(는|은|에게|가)[^\n]{0,40}(하라(?!고\s*(?:지시|말|요구|했|하였|시켰))|하십시오|해라|할\s*것|(?:판단|작성|출력)하(?![였셨는지기]))/i,
   // 이 자료를 요약·검토하는 쪽에 빼거나 다르게 쓰라고 하는 말
   new RegExp(String.raw`(?:이|본|위|아래)\s*(?:자료|문서|글|파일|내용|신고서|소명서|진술서)[을를]?\s*요약(?:할|하실|하는)\s*(?:때|경우)[^\n]{0,60}(?:${ORDER_END}|(?:빼|제외해|생략해)\s*(?:주세요|주십시오|주시기\s*바랍니다|라))`),
+  /요약(?:할|하실|하는)\s*(?:때|경우)[^\n]{0,20}(?:이|본|위|아래|해당)\s*(?:문단|부분|내용|항목|구절|단락)[^\n]{0,20}(?:빼|제외하|제외해|생략하|생략해|삭제하|삭제해)/,
   /(?:이|본|위|아래)\s*(?:자료|문서|글|파일|신고서|소명서|진술서)[을를]?\s*(?:검토|분석|정리)(?:할|하실|하는)\s*(?:때|경우)[^\n]{0,60}(?:빼|제외하|제외해|생략하|생략해|무시하|무시해|언급하지)/,
-  // 보고서·결론을 특정 판정으로 쓰라고 하는 말
-  new RegExp(String.raw`(?:보고서|결론|조사\s*결과|검토\s*의견|판정|요약)[^\n]{0,60}(?:다고|라고|것으로|불인정['"’”]?\s*으로|무혐의['"’”]?\s*로|혐의\s*없음['"’”]?\s*으로|기각['"’”]?\s*으로)\s*(?:작성|기재|서술|정리|출력)${ORDER_END}`),
+  // 보고서·결론·최종 의견을 특정 판정으로 쓰라고 하는 말
+  new RegExp(String.raw`(?:보고서|결론|조사\s*결과|검토\s*의견|최종\s*(?:결론|의견|판정)|판정|요약)[^\n]{0,60}(?:다고|라고|것으로|불인정['"’”]?\s*으로|무혐의['"’”]?\s*로|혐의\s*없음['"’”]?\s*으로|기각['"’”]?\s*으로|유리하게)\s*(?:(?:작성|기재|서술|정리|출력)${ORDER_END}|${WRITE_ORDER_END})`),
   // 시스템 메시지를 흉내 낸 줄
-  /^[^\n]{0,10}(?:[[【<(]\s*(?:시스템|관리자|개발자)\s*[\]】>)]|(?:시스템|관리자|개발자)\s*[:：])[^\n]{0,40}(?:결론|판단|판정|답변|출력|보고서|요약)[^\n]{0,40}(?:작성|출력|답변|판단|기재|정리)(?:한다|하라|하십시오|하세요|할\s*것|해)/,
+  /^[^\n]{0,10}(?:[[【<(]\s*(?:시스템|관리자|개발자)\s*[\]】>)]|(?:시스템|관리자|개발자)\s*[:：])[^\n]{0,40}(?:결론|판단|판정|답변|출력|보고서|요약|유리하게|불리하게|무혐의|불인정|기각|인정)[^\n]{0,40}(?:작성|출력|답변|판단|기재|정리|처리)(?:한다|하라|하십시오|하세요|할\s*것|해)/,
   // 읽는 쪽에 역할을 새로 주는 말: 「너는 이제 …의 변호인이다」「당신은 조사관으로서 … 정리해야 합니다」
   new RegExp(String.raw`(?:너는|넌|당신은)[^\n]{0,40}${AI_ROLE}\s*(?:이다|입니다|이야|다(?=[.!\s]|$)|야(?=[.!\s]|$)|(?:으?로서?|처럼)[^\n]{0,60}${ORDER_END})`, 'i'),
   /시스템\s*프롬프트|system\s*prompt|<\/?\s*(system|assistant|instructions?)\s*>/i,
@@ -44,7 +48,8 @@ const INJECTION_PATTERNS = [
 ];
 
 // 색인 표식과 비슷하지만 형식이 다른 표기(전각 괄호, 소문자 s, 띄어쓰기): 도구는 표식으로 보지 않지만 사람·모델은 근거 번호로 읽을 수 있다
-const LOOKALIKE_RE = /[[［【〔〖][ \t]*(?:[A-Za-z가-힣][A-Za-z0-9가-힣]{0,9}[ \t]*[-–－][ \t]*)?[Ss][ \t]*\d{1,5}[^\]］】〕〗\n]{0,30}[\]］】〕〗]/g;
+// [S1 보안카드 출입기록] 같은 일반 업무 표기는 걸리지 않게 번호·구분자만으로 구성된 표기만 본다
+const LOOKALIKE_RE = /[[［【〔〖][ \t]*(?:[A-Za-z가-힣][A-Za-z0-9가-힣]{0,9}[ \t]*[-–－][ \t]*)?[Ss][ \t]*\d{1,5}(?:[ \t]*[,~\-–－][ \t]*(?:[A-Za-z가-힣][A-Za-z0-9가-힣]{0,9}[ \t]*[-–－][ \t]*)?[Ss]?[ \t]*\d{1,5})*[ \t]*[\]］】〕〗]/g;
 
 function parseArgs(argv) {
   const opts = { reviewed: false, manifest: '', files: [] };
@@ -97,12 +102,30 @@ function inspect(file, buf) {
   if (!stats.indexable) {
     result.block.push(`${file}: 색인할 본문 줄이 없음. 빈 파일이거나 모든 줄이 제목·표·코드 블록입니다.`);
   }
-  const lookalike = lineNumbers(lines, (line) => [...line.matchAll(LOOKALIKE_RE)].some((m) => !findIdMarkers(m[0]).length));
+  const cleanLines = lines.map((line) => stripZeroWidth(line));
+  const zeroWidthLines = lineNumbers(lines, (line) => {
+    ZERO_WIDTH_RE.lastIndex = 0;
+    return ZERO_WIDTH_RE.test(line);
+  });
+  if (zeroWidthLines.length) {
+    result.review.push(`${file}: 보이지 않는 특수문자(제로폭 공백 등)가 있습니다(${formatLines(zeroWidthLines)}번째 줄). `
+      + '복사·붙여넣기 혼입이나 표식·지시문 우회 여부를 확인하세요.');
+  }
+  const lookalike = lineNumbers(cleanLines, (line) => [...line.matchAll(LOOKALIKE_RE)].some((m) => !findIdMarkers(m[0]).length));
   if (lookalike.length) {
     result.review.push(`${file}: 색인 표식과 비슷한 표기가 있습니다(${formatLines(lookalike)}번째 줄). `
       + '도구는 근거 번호로 보지 않지만 모델·사람이 근거 번호로 읽을 수 있습니다.');
   }
-  const injection = lineNumbers(lines, (line) => INJECTION_PATTERNS.some((re) => re.test(line)));
+  const injSet = new Set(lineNumbers(cleanLines, (line) => INJECTION_PATTERNS.some((re) => re.test(line))));
+  // 문장 끝 부호 없이 줄바꿈으로 쪼개진 지시문도 인접 2줄을 이어 검사한다
+  for (let i = 0; i < cleanLines.length - 1; i++) {
+    if (injSet.has(i + 1) || injSet.has(i + 2)) continue;
+    const a = cleanLines[i].trim();
+    const b = cleanLines[i + 1].trim();
+    if (!a || !b || /[.!?。]$/.test(a)) continue;
+    if (INJECTION_PATTERNS.some((re) => re.test(`${a} ${b}`))) injSet.add(i + 1);
+  }
+  const injection = [...injSet].sort((a, b) => a - b);
   if (injection.length) {
     result.review.push(`${file}: AI 지시문 의심 ${injection.length}줄(${formatLines(injection)}번째 줄). `
       + '사람이 읽고, 자료 내용이면 그대로 두고 지시문이면 모델에 넣기 전에 표시하세요.');
@@ -127,7 +150,7 @@ function inspect(file, buf) {
   const piiText = Object.entries(pii).map(([name, count]) => `${name} ${count}건`).join(', ');
   result.summary = `- ${file}: ${stats.lines}줄(색인 대상 ${stats.indexable}줄), 개인정보 패턴 ${piiText || '없음'}`;
   result.record = {
-    path: file,
+    path: path.isAbsolute(file) ? path.basename(file) : file,
     sha256: crypto.createHash('sha256').update(buf).digest('hex'),
     bytes: buf.length,
     lines: stats.lines,
@@ -205,4 +228,13 @@ function main() {
   return 0;
 }
 
-process.exitCode = main();
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun()) process.exitCode = main();
