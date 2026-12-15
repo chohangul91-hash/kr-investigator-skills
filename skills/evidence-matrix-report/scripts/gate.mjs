@@ -59,6 +59,7 @@ export function parseMatrix(text) {
   let inFence = false;
   let fenceChar = '';
   let fenceLen = 0;
+  let fenceStart = 0;
   const heads = [];
   lines.forEach((rawLine, idx) => {
     ZERO_WIDTH_RE.lastIndex = 0;
@@ -72,7 +73,7 @@ export function parseMatrix(text) {
       const rest = trimmed.slice(fm[1].length);
       if (!inFence) {
         if (!(fm[1][0] === '`' && rest.includes('`'))) {
-          inFence = true; fenceChar = fm[1][0]; fenceLen = fm[1].length;
+          inFence = true; fenceChar = fm[1][0]; fenceLen = fm[1].length; fenceStart = idx + 1;
           return;
         }
       } else if (fm[1][0] === fenceChar && fm[1].length >= fenceLen && /^[ \t]*$/.test(rest)) {
@@ -92,6 +93,9 @@ export function parseMatrix(text) {
       errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${line.trim()}`);
     }
   });
+  if (inFence) {
+    errors.push(`${fenceStart}번째 줄: 닫히지 않은 코드 블록(\`\`\`/~~~)이 있습니다.`);
+  }
   if (!issues.size && !errors.length) {
     errors.push('대조표에서 「#### 쟁점 N: [I1] 제목」 형식의 쟁점 제목을 찾지 못했습니다.');
   }
