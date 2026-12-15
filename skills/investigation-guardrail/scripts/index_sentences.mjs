@@ -14,31 +14,51 @@ import { fileURLToPath } from 'node:url';
 // 자료별 접두어: 영문·숫자·한글 1~10자. 숫자나 "S+숫자"로 시작할 수 없다(범위 표기 [S001-S003]과 구분)
 const PREFIX_PAT = String.raw`(?!S\d)[A-Za-z가-힣][A-Za-z0-9가-힣]{0,9}`;
 const PREFIX_RE = new RegExp(`^${PREFIX_PAT}$`);
-// [S001], [신고-S001], 목록 [S001, S003], 범위 [S001-S003] · [신고-S001~S003] · [신고-S003, 진술-S010]
-const CITE_TOKEN = String.raw`\[(?:${PREFIX_PAT}-)?S\d+(?:[ \t]*[,~\-–][ \t]*(?:${PREFIX_PAT}-)?S?\d+)*\]`;
+// [S001], [신고-S001], 목록 [S001, S003], 범위 [S001-S003] · [신고-S001~S003] · [신고-S001～S003] · [신고-S003, 진술-S010]
+const CITE_TOKEN = String.raw`\[(?:${PREFIX_PAT}-)?S\d+(?:[ \t]*[,~∼～\-–][ \t]*(?:${PREFIX_PAT}-)?S?\d+)*\]`;
 const ID_ELEMENT_RE = new RegExp(String.raw`(?:(${PREFIX_PAT})-)?S?(\d+)`, 'g');
 const EXISTING_LINE_CITE_RE = new RegExp(`^[ \\t]*${CITE_TOKEN}`);
 const LINE_CITE_RE = new RegExp(`^([ \\t]*)${CITE_TOKEN}[ \\t]?`, 'gm');
 const INLINE_CITE_RE = new RegExp(`[ \\t]*${CITE_TOKEN}`, 'g');
 const ANY_CITE_BLOCK_RE = new RegExp(CITE_TOKEN, 'g');
+const HAS_CITE_BLOCK_RE = new RegExp(CITE_TOKEN);
 
 // 구분선(---, ***, ___) 줄은 근거 문장이 아니므로 색인하지 않는다
 const THEMATIC_BREAK_RE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-// YAML 머리말 안에 올 수 있는 줄: 빈 줄, 들여쓴 줄, 목록, 주석, "키: 값"
-const YAML_LINE_RE = /^(?:\s*|\s+\S.*|-(?:\s.*)?|#.*|[\w가-힣][\w가-힣 .-]*:(?:\s.*)?)$/;
+// YAML 머리말의 최상위 "키: 값" 줄과 머리말이 아닌 마크다운 제목·고정 판정 줄
+const YAML_KEY_RE = /^[\w가-힣][\w가-힣 .-]*:(?:[ \t].*|[ \t]*)$/;
+const YAML_NON_FRONT_RE = /^(?:#{1,6}[ \t]|최종[ \t]*판정[ \t]*[:：]|조치[ \t]*방향[ \t]*[:：])/;
 
 // 자모가 풀린 한글(NFD, 맥에서 온 글·일부 PDF 추출 글)은 합친다(NFC). 풀린 채로 두면 「[신고-S002]」 같은 위조 표식을 못 찾는다
 function normalize(text) {
   return String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').normalize('NFC');
 }
 
-// 첫 줄 '---' 뒤에 "키: 값" 형태 줄만 이어지다 '---'로 닫힐 때만 YAML 머리말로 본다.
-// 닫는 줄이 없거나 사이에 일반 문장이 있으면 머리말이 아니다(문서 전체가 색인에서 빠지지 않게)
+// 첫 줄 '---' 뒤에 유효한 YAML "키: 값" 구조만 이어지다 '---'로 닫힐 때만 YAML 머리말로 본다.
+// 마크다운 제목(#), 근거 번호 표식([S…]), 고정 줄(최종 판정:/조치 방향:), 키 없는 목록(- …), 키 없는 빈 블록은 머리말이 아니다
 function frontmatterEnd(lines) {
   if (lines[0]?.trim() !== '---') return -1;
+  let hasKey = false;
+  let expectList = false;
   for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') return i;
-    if (!YAML_LINE_RE.test(lines[i])) return -1;
+    const plain = stripZeroWidth(lines[i]);
+    if (plain.trim() === '---') return hasKey ? i : -1;
+    if (YAML_NON_FRONT_RE.test(plain.trimStart()) || HAS_CITE_BLOCK_RE.test(plain)) return -1;
+    if (/^[ \t]*$/.test(plain)) continue;
+    if (/^[ \t]+\S/.test(plain)) {
+      if (!hasKey) return -1;
+      continue;
+    }
+    if (/^-(?:[ \t].*)?$/.test(plain)) {
+      if (!expectList) return -1;
+      continue;
+    }
+    if (YAML_KEY_RE.test(plain)) {
+      hasKey = true;
+      expectList = /:[ \t]*$/.test(plain);
+      continue;
+    }
+    return -1;
   }
   return -1;
 }
@@ -153,7 +173,7 @@ export function readIndexedLines(text) {
 
 // 인용 표식 하나를 번호 목록으로 펼친다: [진술-S007~S009] → 진술 7·8·9. 범위는 같은 접두어 안에서만
 const FIRST_ID_RE = new RegExp(String.raw`(?:(${PREFIX_PAT})-)?S?(\d+)`, 'y');
-const NEXT_ID_RE = new RegExp(String.raw`[ \t]*([,~\-–])[ \t]*(?:(${PREFIX_PAT})-)?S?(\d+)`, 'y');
+const NEXT_ID_RE = new RegExp(String.raw`[ \t]*([,~∼～\-–])[ \t]*(?:(${PREFIX_PAT})-)?S?(\d+)`, 'y');
 const MAX_RANGE = 200;
 export function expandCitation(token) {
   const inner = String(token).slice(1, -1);
@@ -212,8 +232,13 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
   }
   const rawLines = normalize(text).split('\n');
   const hiddenMarkerLines = [];
-  for (const m of body) {
-    if (!rawLines[m.line - 1].includes(m.token)) hiddenMarkerLines.push(m.line);
+  for (const lineNo of new Set(body.map((m) => m.line))) {
+    const rawLine = rawLines[lineNo - 1];
+    const rawTokens = [...rawLine.matchAll(ANY_CITE_BLOCK_RE)].map((x) => x[0]);
+    const cleanTokens = [...stripZeroWidth(rawLine).matchAll(ANY_CITE_BLOCK_RE)].map((x) => x[0]);
+    if (rawTokens.length !== cleanTokens.length || rawTokens.some((t, i) => t !== cleanTokens[i])) {
+      hiddenMarkerLines.push(lineNo);
+    }
   }
   if (hiddenMarkerLines.length) {
     return `표식 안에 보이지 않는 제어문자가 들어 있습니다: ${formatLines(hiddenMarkerLines)}번째 줄. `

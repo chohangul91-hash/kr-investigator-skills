@@ -29,8 +29,14 @@ ARTICLE_HEAD_LINE_RE = re.compile(
 CROSS_REF_TAIL_RE = re.compile(
     r'^제\s*\d+\s*(?:항|호|목)(?:\s*의\s*\d+)?(?:\s*(?:제\s*\d+\s*(?:항|호|목)|[가-하]목))*\s*(?:에|의|을|를|은|는|이|가|와|과|로|으로|부터|까지)'
 )
-# 삭제된 조문: "제2조 삭제 <2025. 1. 1.>", "제3조(삭제)", "제4조(옛 제목) <삭제 2025. 1. 1.>". "제4조(삭제 요청) …"은 아니다
-DELETED_TAIL_PAT = r'[<〈《(（\[]?\s*삭\s*제\s*(?:[<〈《(（\[].*|[\d., ]*[>〉》)）\]]|\.)?$'
+# 삭제된 조문: "제2조 삭제 <2025. 1. 1.>", "제3조(삭제)", "제4조(옛 제목) <삭제 2025. 1. 1.>", "<2025. 1. 1. 삭제>", "<삭제 제10호, 2025. 1. 1.>". "제4조(삭제 요청) …"은 아니다
+DEL_META = r'(?:[\d.,/\- \t년월일]|제[ \t]*\d+[ \t]*호|전문|본[조항호목])*'
+DEL_BRACKET_PAT = r'[<〈《(（\[]' + DEL_META + r'삭[ \t]*제' + DEL_META + r'[>〉》)）\]]'
+DELETED_TAIL_PAT = (
+    r'(?:' + DEL_BRACKET_PAT
+    + r'|삭[ \t]*제(?:[ \t]*[<〈《(（\[][^>〉》)）\]\n]*[>〉》)）\]]|\.)?'
+    + r')[ \t]*$'
+)
 DELETED_LINE_RE = re.compile(
     r'^(제\s*\d+\s*조(?:\s*의\s*\d+)?)\s*(?:' + REG_TITLE_PAT + r'\s*)?' + DELETED_TAIL_PAT
 )
@@ -44,24 +50,26 @@ ITEM_RE = re.compile(
     re.M
 )
 ITEM_DELETED_RE = re.compile(
-    r'[ \t]*[<〈《(（\[]?\s*삭\s*제\s*(?:[<〈《(（\[][^>〉》)）\]\n]*[>〉》)）\]]|[\d., ]*[>〉》)）\]]|\.)?'
-    r'(?=[ \t]*(?:[①-⑳㉑-㉟]|\d{1,2}(?:의\d{1,2})?\.\s|[가나다라마바사아자차카타파하]\.\s|\n|$))'
+    r'[ \t]*(?:' + DEL_BRACKET_PAT
+    + r'|삭[ \t]*제(?:[ \t]*[<〈《(（\[][^>〉》)）\]\n]*[>〉》)）\]]|\.)?'
+    + r')(?=[ \t]*(?:[①-⑳㉑-㉟]|\d{1,2}(?:의\d{1,2})?\.\s|[가나다라마바사아자차카타파하]\.\s|\n|$))'
 )
-# 별표·별지 머리줄: 대괄호·꺾쇠·마크다운 제목·단독 머리줄을 모두 인식하되 "별표 1에 따른다" 같은 본문 참조는 제외
+# 별표·별지 머리줄: 대괄호·꺾쇠·마크다운 제목·단독 머리줄을 모두 인식하되 "별표 1에 따른다", 개조식("…적용함."), 줄바꿈 본문 참조("…의하여")는 제외
 ANNEX_LINE_RE = re.compile(
     r'^[ \t]*'
     r'(?:'
     r'[#* \t]*(?:[■□◆][^\[\]<〈\n]{0,40})?[\[<〈][ \t]*별[ \t]*[표지][^\]>〉\n]{0,20}[\]>〉]'
     r'|[#*]+[ \t]*별[ \t]*(?:표(?:[ \t]*(?:제[ \t]*)?\d+(?:[ \t]*의[ \t]*\d+)?)?|지(?:[ \t]*제[ \t]*\d+(?:[ \t]*의[ \t]*\d+)?[ \t]*호(?:[ \t]*서식)?|[ \t]*서식(?:[ \t]*\d+)?))'
-    r'|(?![^\n]*(?:다|요)\.[ \t]*$)별[ \t]*(?:표(?:[ \t]*(?:제[ \t]*)?\d+(?:[ \t]*의[ \t]*\d+)?)?|지(?:[ \t]*제[ \t]*\d+(?:[ \t]*의[ \t]*\d+)?[ \t]*호(?:[ \t]*서식)?|[ \t]*서식(?:[ \t]*\d+)?))'
+    r'|(?![^\n]*(?:(?:다|요|함|임|음|됨|것)\.[ \t]*$|(?:의하여|의한|따라|따른|규정[에을]|기준[에을]|적용|준용|정하|처분|하며|하고|이고|으로|에서|까지|부터|을|를|에|에게|이나|거나)[ \t]*$))'
+    r'별[ \t]*(?:표(?:[ \t]*(?:제[ \t]*)?\d+(?:[ \t]*의[ \t]*\d+)?)?|지(?:[ \t]*제[ \t]*\d+(?:[ \t]*의[ \t]*\d+)?[ \t]*호(?:[ \t]*서식)?|[ \t]*서식(?:[ \t]*\d+)?))'
     r')'
     r'(?![ \t]*(?:및|또는|와|과)[ \t]*별|\*{0,2}(?:과|와|에|의|을|를|은|는|이|가|로|으로|에서|까지|부터)(?=[\s.,]|$))'
     r'(?=[ \t]*(?:\*{0,2}$|\*{0,2}[ \t]|[(（:\-—]))',
     re.M,
 )
-# 인용의 항·호·목: 조 번호(제목) 바로 뒤에 이어질 때만 읽는다(단서·본문·전단·후단·중·(단서)·의 뒤 이어진 항·호·목 포함).
+# 인용의 항·호·목: 조 번호(제목) 바로 뒤에 이어질 때만 읽는다(단서·본문·전단·후단·중·각 호/목·(단서)·의 뒤 이어진 항·호·목 포함).
 # "을 제7호증", "제1호가 목적으로", "제1호의 2배"는 아니다
-CITE_MOD_PAT = r'(?:단서|본문|전단|후단|중|각[ \t]*[호목][ \t]*외의[ \t]*부분|[(（][ \t]*(?:단서|본문|전단|후단)[ \t]*[)）])'
+CITE_MOD_PAT = r'(?:단서|본문|전단|후단|중|각[ \t]*[호목](?:[ \t]*외의[ \t]*부분)?|[(（][ \t]*(?:단서|본문|전단|후단)[ \t]*[)）])'
 CITE_SEP_PAT = r'(?:,|·|ㆍ|및|와|과|또는|내지|부터|까지|~)'
 CITE_ITEM_RE = re.compile(
     r'(?:[ \t]*(?:' + CITE_MOD_PAT + r'|의))*'
@@ -71,9 +79,10 @@ CITE_ITEM_RE = re.compile(
     r'|(?:제[ \t]*)?(?P<m>[가나다라마바사아자차카타파하])목(?!적|록|표|소리))'
 )
 # 초안에서 정한 줄임말: 「규정 이름」(이하 "조사규정"이라 한다)
-ALIAS_RE = re.compile(r'[(（][ \t]*이하[ \t]*["“\'‘「]([^"”\'’」\n]{2,30})["”\'’」]')
-# "부칙", "부칙 <제10호, 2026. 1. 1.>" 줄: 이후 조문은 본칙과 따로 관리한다(부칙 제1조가 본칙 제1조를 덮지 않게)
+ALIAS_RE = re.compile(r'[(（][ \t]*이하[ \t]*["“\'‘「『]([^"”\'’」』\n]{2,30})["”\'’」』]')
+# "부칙", "부칙 <제10호, 2026. 1. 1.>" 줄 및 한 줄 "부칙 제1조(시행일) …": 이후 조문은 본칙과 따로 관리한다
 APPENDIX_LINE_RE = re.compile(r'^부\s*칙(?:\s*[<〈《(（\[].*)?$')
+APPENDIX_INLINE_RE = re.compile(r'^부\s*칙(?:\s*[<〈《(（\[][^>〉》)）\]\n]{1,40}[>〉》)）\]])*\s+(제\s*\d+\s*조.*)$')
 # 공백 포함 가지조문("제5조의 99")을 인식하되 "제5조의 3가지", "제5조의 12가지" 같은 수량·단위 표현은 본조("제5조")로 유지한다
 CITE_RE = re.compile(
     r'제\s*(\d+)\s*조(?:\s*의\s*(\d+)(?!\d|\s*(?:가지|개|건|명|회|차|항|호|목|일|월|년|원|배|번)))?'
@@ -100,21 +109,35 @@ EXT_SUFFIX_RE = re.compile(
 SUB_LAW_TAIL_RE = re.compile(r'[ \t]+(시행령|시행규칙)$')
 # "같은 법", "동법 시행령": 단어 중간("노동법")은 제외
 SAME_LAW_PREFIX_RE = re.compile(r'(?<![가-힣A-Za-z0-9])(?:같은|동)\s*법\s*(시행령|시행규칙)?\s*$')
-REG_SUFFIX_PAT = r'(?:규정|규칙|지침|세칙|요령|기준|내규)'
-# "같은 규정", "동 규정": 바로 앞에 인용한 규정을 가리킨다(타 규정 뒤라면 그 규정)
+ALL_LAW_SUFFIXES = r'(?:법률|법|시행령|시행규칙|규칙|규정|세칙|지침|강령|조례|정관|훈령|예규|요령|내규|기준|요강|회칙|규약|약관|헌장)'
+STATUTE_REF_SUFFIXES = frozenset(('조례', '시행령', '시행규칙', '법률'))
+REG_SUFFIX_PAT = r'(규정|시행령|시행규칙|규칙|지침|세칙|요령|기준|내규|조례|정관|훈령|예규|강령|회칙|요강|규약|약관|헌장|법률)'
+# "같은 규정", "동 규정", "같은 조례": 바로 앞에 인용한 규정을 가리킨다(타 규정 뒤라면 그 규정)
 SAME_REG_RE = re.compile(r'(?<![가-힣A-Za-z0-9])(?:같은|동)\s*' + REG_SUFFIX_PAT + r'\s*$')
-# "이 규정", "본 규정", "해당 규정": 등록 규정 자신
+# "이 규정", "본 규정", "해당 규정", "이 조례", "해당시행규칙": 등록 규정 자신(조례·시행규칙 등은 등록 규정 이름과 맞을 때만)
 SELF_REF_RE = re.compile(r'(?<![가-힣A-Za-z0-9])(?:이|본|해당)\s*' + REG_SUFFIX_PAT + r'\s*$')
-# 인용 바로 앞의 법령·규정 이름(목록에 없는 이름도 잡아 "확인 필요"로 돌린다)
+# 인용 바로 앞의 법령·규정 이름(전용 괄호 「」·『』·《》와 접미사 확인 감싸기 **…**·"…"·'…'·<…> 포함)
+LAW_WRAPPED_INNER = r'[가-힣A-Za-z0-9·ㆍ・ \t]{1,50}' + ALL_LAW_SUFFIXES
 LAW_NAME_TAIL_RE = re.compile(
-    r'(?:「([^」\n]{1,60})」|([가-힣A-Za-z0-9·]*(?:법률|법|시행령|시행규칙|규칙|규정|세칙|지침|강령|조례|정관|훈령|예규|요령|내규)))\s*$'
+    r'(?:'
+    r'「([^」\n]{1,60})」'
+    r'|『([^』\n]{1,60})』'
+    r'|《([^》\n]{1,60})》'
+    r'|\*\*(' + LAW_WRAPPED_INNER + r')\*\*'
+    r'|["“](' + LAW_WRAPPED_INNER + r')["”]'
+    r'|[\'‘](' + LAW_WRAPPED_INNER + r')[\'’]'
+    r'|<(' + LAW_WRAPPED_INNER + r')>'
+    r'|([가-힣A-Za-z0-9·]*' + ALL_LAW_SUFFIXES + r')'
+    r')\s*$'
 )
-LAW_SUFFIX_END_RE = re.compile(r'(?:법률|법|시행령|시행규칙|규칙|규정|세칙|지침|강령|조례|정관|훈령|예규|요령|내규)$')
-# 이름과 조 번호 사이에 끼는 표현: 괄호 개정 표기, "의", "상", "중", "에서 정한/정하고 있는/규정하는", "에 따른/따라/의한/의하여/규정된", "으로 정한"
+LAW_SUFFIX_END_RE = re.compile(ALL_LAW_SUFFIXES + r'$')
+# 이름과 조 번호 사이에 끼는 표현: 괄호 개정 표기, 숫자 포함 <개정 2026. 1. 1.>, "의", "상", "중", "에서 정한/...", "에 따른/..."
 CONNECTOR_TAIL_RE = re.compile(
-    r'(?:(?:[(（][^()（）\n]{1,40}[)）]|(?:등)?(?:의|상|중|에서[ \t]*(?:정한|정하는|정하고[ \t]*있는|규정한|규정하는|규정하고[ \t]*있는)|에[ \t]*(?:따른|따라|의한|의하여|정한|정하는|규정된|규정하는|규정하고[ \t]*있는)|으로[ \t]*(?:정한|정하는)))[ \t]*)*$'
+    r'(?:(?:[(（][^()（）\n]{1,40}[)）]|[<〈][^>〉\n]{0,30}\d[^>〉\n]{0,30}[>〉]|(?:등)?(?:의|상|중|에서[ \t]*(?:정한|정하는|정하고[ \t]*있는|규정한|규정하는|규정하고[ \t]*있는)|에[ \t]*(?:따른|따라|의한|의하여|정한|정하는|규정된|규정하는|규정하고[ \t]*있는)|으로[ \t]*(?:정한|정하는)))[ \t]*)*$'
 )
-APPENDIX_TAIL_RE = re.compile(r'(?<![가-힣A-Za-z0-9])부\s*칙\s*$')
+APPENDIX_TAIL_RE = re.compile(
+    r'(?<![가-힣A-Za-z0-9])부\s*칙(?:\s*[<〈《(（\[][^>〉》)）\]\n]{1,40}[>〉》)）\]])*\s*$'
+)
 # 앞 인용과 접속어·항·호·괄호 제목만 사이에 둔 연속 인용("제76조의2 및 제76조의3")은 앞 인용의 법령을 이어받는다.
 # 줄바꿈을 넘으면 이어받지 않는다(다음 줄 첫머리 "제99조"가 앞 줄 외부 법령으로 빠지지 않게)
 CONTINUE_RE = re.compile(
@@ -123,7 +146,15 @@ CONTINUE_RE = re.compile(
     r'|(?:제[ \t]*)?[가-하]목'
     r'|[(（][^()（）\n]{1,40}[)）])*\Z'
 )
-TITLE_AFTER_RE = re.compile(r'[ \t]*' + TITLE_PAT)
+TITLE_AFTER_RE = re.compile(r'[ \t]*' + REG_TITLE_PAT)
+# 대괄호가 조문 제목이 아니라 근거 번호([신고-S001])·쟁점([I1])·확인 태그([확인 필요])인 경우는 제목으로 보지 않는다
+NON_BRACKET_TITLE_RE = re.compile(
+    r'^(?:(?:[A-Za-z가-힣][A-Za-z0-9가-힣]{0,9}-)?S\d+(?:[ \t]*[,~∼～\-–][ \t]*(?:[A-Za-z가-힣][A-Za-z0-9가-힣]{0,9}-)?S?\d+)*'
+    r'|I\d+'
+    r'|(?:보강[ \t]*)?확인[ \t]*필요.*'
+    r'|적용[ \t]*조항[ \t]*확인[ \t]*필요.*'
+    r'|미확인.*)$'
+)
 # 조문 제목이 아닌 관용 괄호 보충 표기("제5조(이하 같다)", "제18조(단서)")는 제목 불일치로 보지 않는다
 NON_TITLE_PAREN_RE = re.compile(
     r'^(?:이하[ \t]*같다|이하[ \t]*["“\'‘「].*|단서|본문|전단|후단|전문|각[ \t]*호|개정[ \t]*.*|신설[ \t]*.*|전문개정[ \t]*.*|일부개정[ \t]*.*)$'
@@ -220,10 +251,25 @@ def parse_articles(text):
     clean = nfc(text).lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
     lines = clean.split('\n')
     raw_cands, stops = [], []
-    part, sec_id, in_annex = '본칙', 0, False
+    part, sec_id, in_annex, last_main_key = '본칙', 0, False, None
     for idx, line in enumerate(lines):
         stripped = line.strip()
         candidate = strip_md_heading(line)
+        marked = stripped.startswith('#') or (stripped.startswith('**') and stripped.endswith('**'))
+        app_inline = APPENDIX_INLINE_RE.match(candidate)
+        if app_inline:
+            inline_cand = app_inline.group(1)
+            dead_in = DELETED_LINE_RE.match(inline_cand)
+            m_in = dead_in or ARTICLE_HEAD_LINE_RE.match(inline_cand)
+            tail_in = (m_in.group(4) or '').strip() if (m_in and not dead_in and m_in.lastindex and m_in.lastindex >= 4) else ''
+            if m_in and (marked or not (tail_in and CROSS_REF_TAIL_RE.match(tail_in))):
+                part = '부칙'
+                sec_id += 1
+                in_annex = False
+                no = norm_no(m_in.group(1))
+                title = (m_in.group(2) or m_in.group(3) or '').strip()
+                raw_cands.append((idx, no, title, part, bool(dead_in or DELETED_TITLE_RE.match(title)), marked, article_key(no), sec_id))
+                continue
         if APPENDIX_LINE_RE.match(candidate):
             part = '부칙'
             sec_id += 1
@@ -234,18 +280,24 @@ def parse_articles(text):
             in_annex = True
             stops.append(idx)
             continue
-        if in_annex:
-            continue
         dead = DELETED_LINE_RE.match(candidate)
         m = dead or ARTICLE_HEAD_LINE_RE.match(candidate)
+        if in_annex:
+            # 마크다운 제목이면서 직전 본칙 조문보다 순차 증가하는 조문이 나오면 별표 오인에서 복구한다(서식 예시 제1조 제외)
+            if m and marked and part == '본칙' and last_main_key is not None and article_key(norm_no(m.group(1))) > last_main_key:
+                in_annex = False
+            else:
+                continue
         if m:
             no = norm_no(m.group(1))
             title = (m.group(2) or m.group(3) or '').strip()
             tail = (m.group(4) or '').strip() if (not dead and m.lastindex and m.lastindex >= 4) else ''
-            marked = stripped.startswith('#') or (stripped.startswith('**') and stripped.endswith('**'))
             if not marked and tail and CROSS_REF_TAIL_RE.match(tail):
                 continue
-            raw_cands.append((idx, no, title, part, bool(dead or DELETED_TITLE_RE.match(title)), marked, article_key(no), sec_id))
+            key = article_key(no)
+            if part == '본칙' and (last_main_key is None or key > last_main_key):
+                last_main_key = key
+            raw_cands.append((idx, no, title, part, bool(dead or DELETED_TITLE_RE.match(title)), marked, key, sec_id))
             continue
         if stripped.startswith('#'):
             # 장·절 제목이나 다른 문서 제목: 조 번호 순서 확인을 새로 시작
@@ -279,12 +331,19 @@ def parse_articles(text):
 
 def article_items(body):
     """조문 본문에 실제로 있는 (항, 호, 목) 묶음과, ①이 하나라도 있는지. 삭제된 항·호·목은 넣지 않는다"""
-    text = re.sub(r'^[ \t#*]*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:' + REG_TITLE_PAT + r')?[ \t*]*', '', body, count=1)
+    text = re.sub(
+        r'^[ \t#*]*(?:부\s*칙(?:\s*[<〈《(（\[][^>〉》)）\]\n]{1,40}[>〉》)）\]])*\s+)?제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:' + REG_TITLE_PAT + r')?[ \t*]*',
+        '',
+        body,
+        count=1,
+    )
     annex = ANNEX_LINE_RE.search(text)
     if annex:
         text = text[:annex.start()]
-    if not re.search(r'^[ \t]*\d{1,2}\.\s', text, re.M):
-        text = re.sub(r'^([ \t]*\d{1,2})\)(?=\s)', r'\1.', text, flags=re.M)  # 호를 "1)"로 적은 규정
+    if not re.search(r'^[ \t]*\d{1,2}(?:의\d{1,2})?\.\s', text, re.M):
+        text = re.sub(r'^([ \t]*\d{1,2}(?:의\d{1,2})?)\)(?=\s)', r'\1.', text, flags=re.M)  # 호를 "1)", "2의2)"로 적은 규정
+    if not re.search(r'^[ \t]*[가나다라마바사아자차카타파하]\.\s', text, re.M):
+        text = re.sub(r'^([ \t]*[가나다라마바사아자차카타파하])\)(?=\s)', r'\1.', text, flags=re.M)  # 목을 "가)"로 적은 규정
     items, has_para = set(), False
     h, o, cur_m = '', '', ''
     for m in ITEM_RE.finditer(text):
@@ -477,7 +536,7 @@ def reg_names(text, extra_names=()):
 
 
 def squash(s):
-    return re.sub(r'[\s「」·ㆍ・]', '', s or '')
+    return re.sub(r'[\s「」『』《》·ㆍ・]', '', s or '')
 
 
 # 자기 규정명/약칭 앞에 올 수 있는 독립 접속어·지시어·부사(정확 일치만 허용: "비위"→"위", "기본"→"본" 오매칭 차단)
@@ -492,14 +551,24 @@ SELF_LEAD_SUFFIXES = (
     '에서', '에게', '에는', '에도', '에만', '부터', '까지', '으로', '으로서', '으로써',
     '보다', '처럼', '같이', '마저', '조차', '하며', '하고', '되고', '이고', '있고', '없고',
     '하여', '되어', '하면', '되면', '이면', '으면', '으며', '면서', '해서', '라서', '따르면',
-    '법과', '법와', '규정과', '규칙과', '항과', '목과', '건과', '결과와',
+    '법과', '법와', '법령과', '규정과', '규칙과', '지침과', '세칙과', '정관과', '강령과', '훈령과',
+    '요령과', '기준과', '회칙과', '규약과', '약관과', '헌장과', '요강과',
+    '항과', '목과', '건과', '결과와',
 )
-# 끝 음절이 주격 조사 '이/가'와 우연히 겹치는 3자 이상 명사(타 규정 수식어로 쓰일 수 있음)
+# 끝 음절이 주격 조사 '이/가'와 우연히 겹치는 3자 이상 명사·복합명사 접미사(타 규정 수식어로 쓰일 수 있음)
 NON_PARTICLE_WORDS = frozenset((
     '어린이', '길잡이', '지킴이', '돌봄이', '알림이', '살림이',
     '연구가', '교육가', '행정가', '사업가', '전문가', '예술가', '음악가',
     '미술가', '건축가', '정치가', '법률가', '실무가', '이론가', '운동가', '활동가',
+    '공시지가', '개별지가', '표준지가', '기준시가',
 ))
+NON_PARTICLE_SUFFIXES = (
+    '어린이', '지킴이', '길잡이', '돌봄이', '알림이', '살림이',
+    '벌이', '잡이', '살이', '풀이', '놀이', '먹이',
+    '연구가', '교육가', '행정가', '사업가', '전문가', '예술가', '음악가',
+    '미술가', '건축가', '정치가', '법률가', '실무가', '이론가', '운동가', '활동가',
+    '공시지가', '개별지가', '표준지가', '기준시가',
+)
 
 
 def is_hangul(ch):
@@ -529,7 +598,7 @@ def has_valid_self_lead(before):
     if not m:
         return False
     word = m.group(1)
-    if word in NON_PARTICLE_WORDS:
+    if word in NON_PARTICLE_WORDS or (len(word) >= 3 and any(word.endswith(suf) for suf in NON_PARTICLE_SUFFIXES)):
         return False
     if word in SELF_LEAD_WORDS:
         return True
@@ -568,7 +637,7 @@ def is_self_name(core, names):
     5자 이상·전체 60% 이상 접미사가 앞 경계와 함께 일치할 때만 자기 규정으로 본다.
     "감사 규정"에 "자체감사규정"·"국가 감사 규정"이, "인사 관리 규정"에 "보안 관리 규정"이 맞지 않게 막는다.
     """
-    s = re.sub(r'[」"”\'’\s]+$', '', core or '')
+    s = re.sub(r'[」』》>"”\'’*\s]+$', '', core or '')
     for name in names:
         nn = squash(name)
         if len(nn) < 2:
@@ -601,7 +670,7 @@ def self_aliases(draft_text, names):
 
 def ends_with_alias(core, aliases):
     # 앞말이 꾸미면 다른 규정이다("감사규정"이라는 줄임말이 "자체감사규정", "국가 감사규정"에 맞지 않게).
-    s = re.sub(r'[」"”\'’\s]+$', '', core or '')
+    s = re.sub(r'[」』》>"”\'’*\s]+$', '', core or '')
     for a in aliases:
         na = squash(a)
         if len(na) < 2:
@@ -620,20 +689,25 @@ def strip_connector(prefix):
 
 
 def base_law_name(label):
-    s = (label or '').replace('「', '').replace('」', '').strip()
+    s = re.sub(r'[「」『』《》]', '', label or '').strip()
     s = re.sub(r'\s+부\s*칙$', '', s)
     return SUB_LAW_TAIL_RE.sub('', s)
 
 
 def unknown_label(core, name_match):
-    if name_match.group(1):
-        return name_match.group(1).strip()
-    name = name_match.group(2).strip()
+    for i in range(1, 8):
+        if name_match.group(i):
+            return name_match.group(i).strip()
+    name = name_match.group(8).strip()
     if len(name) > 2:
         return name
     # "조사 규정"처럼 띄어 쓴 이름은 앞 단어 몇 개를 함께 보여 준다
     head = re.split(r'[,.;:]', core)[-1].split()
     return ' '.join(head[-5:]) or name
+
+
+def self_matches_suffix(self_names, suffix):
+    return any(squash(n).endswith(suffix) for n in self_names)
 
 
 def classify_citation(prefix, extra_laws, self_names, last_law, aliases=()):
@@ -663,11 +737,18 @@ def classify_citation(prefix, extra_laws, self_names, last_law, aliases=()):
     if same_reg:
         kind, label = last_law
         if kind in ('unknown', 'ext'):
-            clean_label = re.sub(r'\s+부\s*칙$', '', (label or '').replace('「', '').replace('」', '').strip())
+            clean_label = re.sub(r'\s+부\s*칙$', '', re.sub(r'[「」『』《》]', '', label or '').strip())
             shown = f'{same_reg.group(0).strip()}({clean_label})' if clean_label else same_reg.group(0).strip()
             return (kind, shown), False
+        suf = same_reg.group(1)
+        if suf in STATUTE_REF_SUFFIXES and not self_matches_suffix(self_names, suf):
+            return ('unknown', same_reg.group(0).strip()), False
         return ('self', ''), False
-    if SELF_REF_RE.search(core):
+    self_ref = SELF_REF_RE.search(core)
+    if self_ref:
+        suf = self_ref.group(1)
+        if suf in STATUTE_REF_SUFFIXES and not self_matches_suffix(self_names, suf):
+            return ('unknown', self_ref.group(0).strip()), True
         return ('self', ''), True
     name_match = LAW_NAME_TAIL_RE.search(core)
     if name_match and (is_self_name(core, self_names) or ends_with_alias(core, aliases)):
@@ -703,6 +784,9 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
         cur_base = int(m.group(1))
         no = f'제{m.group(1)}조의{m.group(2)}' if m.group(2) else f'제{m.group(1)}조'
         t = TITLE_AFTER_RE.match(draft_text, m.end())
+        if t and t.group(2) and NON_BRACKET_TITLE_RE.match(t.group(2).strip()):
+            t = None
+        t_title = (t.group(1) or t.group(2)) if t else ''
         between = draft_text[prev_end:m.start()] if prev_end is not None else None
         inherited = False
         if prev_kind and between is not None:
@@ -718,8 +802,8 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
                 # 외부 법령 뒤 접속어 없는 단순 쉼표에서 앞 조문엔 제목이 없고 다른 번호의 뒤 조문에만 괄호 제목이 붙으면
                 # 별도 내부 조문 나열("근로기준법 제76조의2, 제99조(징계 기준)")로 보고 외부 상속을 멈춘다
                 bare_comma = ',' in between and not re.search(r'[·ㆍ~]|및|와|과|또는|내지|부터|까지', between)
-                cur_has_title = bool(t and not NON_TITLE_PAREN_RE.match(t.group(1).strip()))
-                prev_had_title = bool(re.match(r'^[ \t]*[(（]', between))
+                cur_has_title = bool(t and not NON_TITLE_PAREN_RE.match(t_title.strip()))
+                prev_had_title = bool(re.match(r'^[ \t]*[(（\[【]', between))
                 if not (prev_kind[0] == 'ext' and bare_comma and cur_has_title and not prev_had_title and cur_base != prev_base):
                     kind = prev_kind
                     inherited = True
@@ -751,14 +835,14 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
             continue
         # 제목을 함께 쓴 인용은 같은 번호 조문 중 제목이 일치하는 조문이 있어야 [OK]. 틀리면 [CHECK]에만 둔다("제5조(이하 같다)" 같은 관용 괄호는 제외)
         candidates = live
-        if t and not NON_TITLE_PAREN_RE.match(t.group(1).strip()):
+        if t and not NON_TITLE_PAREN_RE.match(t_title.strip()):
             titled = [a for a in live if a['title']]
             if titled:
-                wanted = norm_title(t.group(1))
+                wanted = norm_title(t_title)
                 matched = [a for a in titled if norm_title(a['title']) == wanted]
                 if not matched:
                     reg_titles = ' / '.join(dict.fromkeys(f'"{a["title"]}"' for a in titled))
-                    add(title_mismatch, f'{label}({t.group(1)}) → 등록 제목 {reg_titles}')
+                    add(title_mismatch, f'{label}({t_title}) → 등록 제목 {reg_titles}')
                     continue
                 candidates = matched
         for x, text in zip(items or [None], labels):

@@ -17,7 +17,7 @@ const OPINION_RE = /어떻게\s*생각(?:합니까|하(?:십니까|시나요|나
 // 인용한 말을 실제로 했다고 정해 놓고 이유를 묻는 질문: 「"나가라"라고 말하게 된 이유는?」. 들은 말·진술 내용·본인 요청 경위는 제외
 const QUOTE_PREMISE_RE = /["“'‘][^"”'’\n]{2,}["”'’]\s*(?:이?라고|이?라는|고|는)\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\n"“”]){0,20}?(?:하게\s*된|한|했던|하신|하셨던)\s*(?:특별한\s*|구체적인\s*)?(?:이유|경위|까닭|목적|의도)/;
 // 두 문장으로 나뉘었으나 일방 진술·신고서만으로 발언을 전제해 「왜 그런 말을 하였습니까?」·「해당 발언을 하게 된 이유는?」으로 추궁하는 질문
-const TWO_SENT_PREMISE_RE = /(?:신고서|진술서|참고인|진술)[^.?？!\n]{0,60}["“'‘][^"”'’\n]{2,}["”'’][^.?？!\n]{0,60}[.?？!]\s*(?:왜\s*(?:그런|그러한|해당|그)\s*(?:말|발언|표현|행동)을?\s*(?:했|하였|하셨|하십)|(?:그런|그러한|해당|그)\s*(?:말|발언|표현|행동)을?\s*(?:하게\s*된|한|했던|하신|하셨던)\s*(?:특별한\s*|구체적인\s*)?(?:이유|경위|까닭|목적|의도))/;
+const TWO_SENT_PREMISE_RE = /(?:신고서|진술서|참고인|진술)[^.?？!\n]{0,60}["“'‘][^"”'’\n]{2,}["”'’][^.?？!\n]{0,60}[.?？!]\s*(?:왜\s*(?:그런|그러한|해당|그)\s*(?:말(?:씀)?|발언|표현|행동)[을를]?\s*(?:했|하였|하셨|하십)|(?:그런|그러한|해당|그)\s*(?:말(?:씀)?|발언|표현|행동)[을를]?\s*(?:하게\s*된|한|했던|하신|하셨던)\s*(?:특별한\s*|구체적인\s*)?(?:이유|경위|까닭|목적|의도))/;
 const KO_DATE_DOT_RE = /(?<!\d)(\d{1,4})\.[ \t]*(\d{1,2})\.(?:[ \t]*(\d{1,2})\.)?/g;
 // 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) (갑​질 우회 차단)
 const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
@@ -34,7 +34,7 @@ const ANSWER_LINE_RE = /(?:^|\n)[ \t]*(?:답|답변|A)\s*[：:]/i;
 // 인정·부인, 맞음·아님 등 양쪽 선택지를 나란히 묻는 중립 구간
 const ASK_END = String.raw`(?:합니까|하(?:십니까|시나요|나요|세요|시겠습니까|시|십니|십)?)`;
 const ASK_OR = String.raw`[\s,，·/]+(?:(?:또는|아니면|혹은)\s*)?`;
-const DENY_FACT = String.raw`(?:아닙니까|없습니까|그렇지\s*않(?:습니까|으십니까|나요|은가요)|사실이\s*아닙니까|사실과\s*다(?:릅니까|르십니까|르나요|른가요|르세요))`;
+const DENY_FACT = String.raw`(?:아닙니까|없습니까|그렇지\s*않(?:습니까|으십니까|나요|은가요)|인정하지\s*않(?:습니까|으십니까|나요|은가요)|사실이\s*아닙니까|사실과\s*다(?:릅니까|르십니까|르나요|른가요|르세요))`;
 const NEUTRAL_ADMIT_DENY_SPAN_RE = new RegExp(
   `인정${ASK_END}${ASK_OR}(?:부인${ASK_END}|${DENY_FACT})`
   + `|부인${ASK_END}${ASK_OR}인정${ASK_END}`
@@ -44,8 +44,10 @@ const NEUTRAL_ADMIT_DENY_SPAN_RE = new RegExp(
 );
 const EMOTION_RE = /(기분이\s*어땠|심정이\s*어땠|생생하게\s*묘사|표정이\s*얼마나|얼마나\s*화|마음이\s*어땠|느낌을\s*자세히|(?:기분|심정|감정|느낌|마음)\s*(?:은|는|이|가)?\s*(?:어떠|어땠|어떻)|얼마나\s*(?:무서|두려|힘들|괴로|억울|불쾌|수치))/;
 const DOUBLE_QUOTE_RE = /["“][^"”]{2,}["”]/;
-// 작은따옴표 인용 발언('당장 나가라'라고 했습니까?)은 조직명('운영지원팀')과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
-const SINGLE_SPEECH_QUOTE_RE = /['‘][^'’]{2,}['’]\s*(?:이?라고|라는|고\s*(?:말|발언|소리|폭언|지시|했|하였))/;
+// 약식 연도('26. 9. 18.)와 영문 축약(don't)의 아포스트로피는 작은따옴표 짝짓기에서 제외한다
+const APOSTROPHE_RE = /(?<![A-Za-z0-9가-힣])['’](?=\d{2}[ \t]*[.년/-])|(?<=[A-Za-z])['’](?=[A-Za-z])/g;
+// 작은따옴표·겹낫표 인용 발언('당장 나가라'라고 했습니까? / '…'며 / 『…』라고)은 조직명('운영지원팀')과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
+const SINGLE_SPEECH_QUOTE_RE = /(?:['‘][^'’\n]{2,}['’]|『[^『』\n]{2,}』)\s*(?:이?라(?:고|며|면서|는)|(?:며|면서)(?=[ \t,.]|$)|고\s*(?:말|발언|소리|폭언|지시|외치|외쳤|욕|협박|주장|보냈|보낸|적었|적은|비난|모욕|했|하였)|는\s*(?:말|발언|소리|폭언|지시|표현|문구|내용|메시지|문자))/;
 const ALL_QUOTES_RE = /["“][^"”]*["”]|['‘][^'’]*['’]/g;
 // 출처 표현: 자료 이름만 있으면 출처로 보지 않는다("메신저로 보낸"은 수단이지 출처가 아님).
 // - 문서형 자료(신고서·녹취록·캡처 등): 「녹취록에」「신고서에는」「회의록에서는」「녹취록의 내용」처럼 자료 안의 내용을 가리키는 표현이면 출처
@@ -56,6 +58,8 @@ const DOC_SRC_TAIL = String.raw`(?:에(?:는|서는|서|도)?|상(?:\s|으로)|[
 const MEDIA_SRC_TAIL = String.raw`(?:에\s*(?:따르면|의하면|기재된|기재되어|적힌|나온|첨부된)|에(?:는|서는)|에서\s*(?:확인|보면|나온)|[을를]\s*보면|상(?:\s|으로))`;
 const SUBMITTED_SRC = String.raw`제출된\s*(?:신고서|진술서|소명서|확인서|경위서|문답조서|조서|녹취록?|회의록|캡처|공문|첨부\s*\d*|조사\s*자료|관련\s*기록|기록|자료|증거|메신저|문자|카카오톡|이메일|영상|사진)`;
 const SOURCE_RE = new RegExp(`${DOC_SRC}\\s*${DOC_SRC_TAIL}|${MEDIA_SRC}\\s*${MEDIA_SRC_TAIL}|${SUBMITTED_SRC}`);
+// 2문장 전제 질문 예외: 객관 증거 출처일 때만 허용("메신저로 보냈다" 같은 행위 수단은 제외)
+const OBJ_EVIDENCE_RE = new RegExp(`(?:녹취록?|캡처|영상|공문|제출된\\s*메신저|메신저\\s*(?:캡처|대화|내역|기록|자료)|메신저\\s*${MEDIA_SRC_TAIL})`);
 const Q_NUM_PAT = String.raw`\d+(?:\s*[-–의]\s*\d+)?`;
 const Q_SPLIT_RE = new RegExp(`\\n(?=[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*${Q_NUM_PAT}\\s*[.)：:])`, 'i');
 const Q_HEAD_RE = new RegExp(`^[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*(${Q_NUM_PAT})\\s*[.)：:](?:\\*\\*)?[ \\t]*([\\s\\S]*)`, 'i');
@@ -101,7 +105,8 @@ export function lintQA(text) {
       continue;
     }
     // 따옴표 안의 인용 원문은 묶음·유도·감정·출처 검사에서 제외해 오탐과 자기출처 우회를 막는다
-    const unquoted = qBody.replace(ALL_QUOTES_RE, ' "" ');
+    const qBodyNoApos = qBody.replace(APOSTROPHE_RE, '');
+    const unquoted = qBodyNoApos.replace(ALL_QUOTES_RE, ' "" ');
 
     // 1. 묶음 질문 검사 (반각 ? 및 전각 ？ 합산 2개 이상 또는 의문사 2종 이상)
     const qMarks = (unquoted.match(/[?？]/g) || []).length;
@@ -122,7 +127,7 @@ export function lintQA(text) {
       issues.push(`${label}: 유도·평가형 표현("${lead[0]}") — 결론을 전제하지 말고 사실·경위를 중립적으로 물으세요.`);
     }
     const qBodyForTwoSent = qBody.replace(KO_DATE_DOT_RE, '$1/$2/$3');
-    const quotePremise = qBody.match(QUOTE_PREMISE_RE) || (!/(?:녹취록?|캡처|메신저|영상|공문)/.test(unquoted) && qBodyForTwoSent.match(TWO_SENT_PREMISE_RE));
+    const quotePremise = qBody.match(QUOTE_PREMISE_RE) || (!OBJ_EVIDENCE_RE.test(unquoted) && qBodyForTwoSent.match(TWO_SENT_PREMISE_RE));
     if (quotePremise) {
       issues.push(`${label}: 인용한 말을 했다고 전제한 질문. 그 말을 한 사실이 있는지 먼저 묻고, 이유·경위는 다음 문항으로 나누세요.`);
     }
@@ -132,7 +137,7 @@ export function lintQA(text) {
       issues.push(`${label}: 주관적 감정·묘사 유도("${emo[0]}") — 객관적 행위·발언·후속 영향 위주로 고치세요.`);
     }
     // 4. 인용 발언에 출처 누락 검사 (반드시 인용문 바깥에서 출처 확인)
-    if ((DOUBLE_QUOTE_RE.test(qBody) || SINGLE_SPEECH_QUOTE_RE.test(qBody)) && !SOURCE_RE.test(unquoted)) {
+    if ((DOUBLE_QUOTE_RE.test(qBody) || SINGLE_SPEECH_QUOTE_RE.test(qBodyNoApos)) && !SOURCE_RE.test(unquoted)) {
       issues.push(`${label}: 따옴표 인용 발언에 출처 자료명이 빠져 있음 — "신고서에 따르면", "녹취록에 따르면" 등 출처를 명시하세요.`);
     }
     // 5. 과도한 문항 길이 검사 (qa-rules.md 기준 180자)
