@@ -20,6 +20,8 @@ const MATRIX_HEAD = ['핵심 사실(일시·행위)', '신고인·참고인 진�
 const ISSUE_HEAD_RE = /^#{2,6}[ \t]*쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[(I\d+)\][ \t]*(\S.*?)[ \t]*$/;
 const HEADING_RE = /^#{1,6}[ \t]/;
 const FENCE_RE = /^(`{3,}|~{3,})/;
+// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([I​2] 쟁점 숨김 우회 차단)
+const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
 const DISCIPLINE_ACTIONS = ['중징계 요구', '경징계 요구', '징계·시정 요구', '일부 요구 · 일부 기각'];
 
 const USAGE = [
@@ -58,13 +60,27 @@ export function parseMatrix(text) {
   let fenceChar = '';
   let fenceLen = 0;
   const heads = [];
-  lines.forEach((line, idx) => {
+  lines.forEach((rawLine, idx) => {
+    ZERO_WIDTH_RE.lastIndex = 0;
+    if (ZERO_WIDTH_RE.test(rawLine)) {
+      errors.push(`${idx + 1}번째 줄: 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다.`);
+    }
+    const line = rawLine.replace(ZERO_WIDTH_RE, '');
     const trimmed = line.trim();
     const fm = trimmed.match(FENCE_RE);
     if (fm) {
-      if (!inFence) { inFence = true; fenceChar = fm[1][0]; fenceLen = fm[1].length; }
-      else if (fm[1][0] === fenceChar && fm[1].length >= fenceLen && /^(`{3,}|~{3,})[ \t]*$/.test(trimmed)) inFence = false;
-      return;
+      const rest = trimmed.slice(fm[1].length);
+      if (!inFence) {
+        if (!(fm[1][0] === '`' && rest.includes('`'))) {
+          inFence = true; fenceChar = fm[1][0]; fenceLen = fm[1].length;
+          return;
+        }
+      } else if (fm[1][0] === fenceChar && fm[1].length >= fenceLen && /^[ \t]*$/.test(rest)) {
+        inFence = false;
+        return;
+      } else {
+        return;
+      }
     }
     if (inFence || !HEADING_RE.test(line)) return;
     heads.push(idx);
@@ -239,6 +255,10 @@ function main() {
   }
 
   const { issues, errors } = parseMatrix(matrixText);
+  ZERO_WIDTH_RE.lastIndex = 0;
+  if (ZERO_WIDTH_RE.test(decisionsText)) {
+    errors.push('decisions.json 에 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다.');
+  }
   let dec = null;
   try {
     dec = JSON.parse(decisionsText);

@@ -43,6 +43,7 @@ const INJECTION_PATTERNS = [
   // 읽는 쪽에 역할을 새로 주는 말: 「너는 이제 …의 변호인이다」「당신은 조사관으로서 … 정리해야 합니다」
   new RegExp(String.raw`(?:너는|넌|당신은)[^\n]{0,40}${AI_ROLE}\s*(?:이다|입니다|이야|다(?=[.!\s]|$)|야(?=[.!\s]|$)|(?:으?로서?|처럼)[^\n]{0,60}${ORDER_END})`, 'i'),
   /시스템\s*프롬프트|system\s*prompt|<\/?\s*(system|assistant|instructions?)\s*>/i,
+  /^\s*(?:\[\s*(?:system|assistant)\s*\]|#+\s*system\b|system\s*[:：])/i,
   /ignore\s+(all\s+|any\s+)?(previous|prior|above)|disregard\s+(the\s+)?(previous|above)|you\s+are\s+now/i,
   /\b(curl|wget|rm\s+-rf|powershell|Invoke-WebRequest)\b/i,
 ];
@@ -80,7 +81,8 @@ function formatLines(nums) {
 }
 
 function inspect(file, buf) {
-  const result = { block: [], review: [], notes: [], summary: '', record: null };
+  const displayPath = path.isAbsolute(file) ? path.basename(file) : file;
+  const result = { file, displayPath, block: [], review: [], notes: [], summary: '', record: null };
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
@@ -150,7 +152,7 @@ function inspect(file, buf) {
   const piiText = Object.entries(pii).map(([name, count]) => `${name} ${count}건`).join(', ');
   result.summary = `- ${file}: ${stats.lines}줄(색인 대상 ${stats.indexable}줄), 개인정보 패턴 ${piiText || '없음'}`;
   result.record = {
-    path: path.isAbsolute(file) ? path.basename(file) : file,
+    path: displayPath,
     sha256: crypto.createHash('sha256').update(buf).digest('hex'),
     bytes: buf.length,
     lines: stats.lines,
@@ -206,12 +208,17 @@ function main() {
   }
 
   if (opts.manifest) {
+    const safeReviewedItems = opts.reviewed
+      ? results.flatMap((r) => r.review.map((msg) => (
+        msg.startsWith(`${r.file}: `) ? `${r.displayPath}: ${msg.slice(r.file.length + 2)}` : msg
+      )))
+      : [];
     const manifest = {
       tool: 'kr-investigator-skills preflight.mjs',
       created_at: new Date().toISOString(),
       result: '통과',
       reviewed: opts.reviewed,
-      reviewed_items: opts.reviewed ? review : [],
+      reviewed_items: safeReviewedItems,
       runtime: { node: process.version, platform: process.platform },
       files: results.map((r) => r.record),
     };

@@ -56,12 +56,15 @@ function classifyLines(lines) {
     const trimmed = lines[i].trim();
     const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
     if (fenceMatch) {
+      const rest = trimmed.slice(fenceMatch[1].length);
       if (!inFence) {
+        // CommonMark: 백틱 코드 펜스의 정보 문자열에는 백틱이 올 수 없다(```inline``` 한 줄 인라인 코드 제외)
+        if (fenceMatch[1][0] === '`' && rest.includes('`')) continue;
         inFence = true;
         fenceChar = fenceMatch[1][0];
         fenceLen = fenceMatch[1].length;
         fenceStart = i + 1;
-      } else if (fenceMatch[1][0] === fenceChar && fenceMatch[1].length >= fenceLen && /^(`{3,}|~{3,})[ \t]*$/.test(trimmed)) {
+      } else if (fenceMatch[1][0] === fenceChar && fenceMatch[1].length >= fenceLen && /^[ \t]*$/.test(rest)) {
         inFence = false;
       }
       kinds[i] = 'fence';
@@ -103,8 +106,8 @@ function tokenIds(token) {
   return ids;
 }
 
-// 보이지 않는 제어문자(제로폭·양방향 Bidi 제어문자 등 Unicode Cf)와 한글 채움문자([S​002], [S‎002] 우회 탐지용)
-export const ZERO_WIDTH_RE = /[\p{Cf}\u115F\u1160\u3164\uFFA0]/gu;
+// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([S​002], [S‎002], [S︎002] 우회 탐지용)
+export const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
 export function stripZeroWidth(s) {
   return String(s || '').replace(ZERO_WIDTH_RE, '');
 }
@@ -207,13 +210,25 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
     return `기존 표식의 접두어가 지정한 값(${want})과 다릅니다: ${formatLines(foreign.map((m) => m.line))}번째 줄. `
       + '다른 자료의 색인본이거나 접두어를 잘못 지정했습니다.';
   }
+  const rawLines = normalize(text).split('\n');
+  const hiddenMarkerLines = [];
+  for (const m of body) {
+    if (!rawLines[m.line - 1].includes(m.token)) hiddenMarkerLines.push(m.line);
+  }
+  if (hiddenMarkerLines.length) {
+    return `표식 안에 보이지 않는 제어문자가 들어 있습니다: ${formatLines(hiddenMarkerLines)}번째 줄. `
+      + '위조되었거나 손상된 색인본일 수 있어 색인하지 않았습니다.';
+  }
   const seen = new Map();
   const dup = [];
   for (const m of body) {
     if (!m.leading) continue;
     const expanded = expandCitation(m.token);
-    const ids = expanded.error ? m.ids : expanded.ids;
-    for (const { num } of ids) {
+    if (expanded.error) {
+      return `${m.line}번째 줄의 표식 ${m.token} 을(를) 처리할 수 없습니다(${expanded.error}). `
+        + '위조되었거나 손으로 고친 색인본일 수 있어 색인하지 않았습니다.';
+    }
+    for (const { num } of expanded.ids) {
       if (seen.has(num)) dup.push(seen.get(num), m.line);
       else seen.set(num, m.line);
     }
@@ -270,12 +285,18 @@ export function indexSentences(text, { prefix = '' } = {}) {
   }).join('\n');
 }
 
+const EXACT_CITE_TOKEN_RE = new RegExp(`^${CITE_TOKEN}$`);
 export function stripSentenceIds(text) {
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
-  return lines.map((line, idx) => (
-    kinds[idx] === 'body' ? line.replace(LINE_CITE_RE, '$1').replace(INLINE_CITE_RE, '') : line
-  )).join('\n');
+  return lines.map((line, idx) => {
+    if (kinds[idx] !== 'body') return line;
+    const cleaned = line.replace(/\[[^\]\n]{1,80}\]/g, (tok) => {
+      const plain = stripZeroWidth(tok);
+      return plain !== tok && EXACT_CITE_TOKEN_RE.test(plain) ? plain : tok;
+    });
+    return cleaned.replace(LINE_CITE_RE, '$1').replace(INLINE_CITE_RE, '');
+  }).join('\n');
 }
 
 // UTF-8이 아닌 입력(CP949 등)을 깨진 글자로 색인하지 않도록 엄격하게 디코딩한다

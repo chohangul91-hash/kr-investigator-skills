@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ZERO_WIDTH_RE, citationTokens, expandCitation, lineKinds, readIndexedLines, stripZeroWidth } from './index_sentences.mjs';
+import { ZERO_WIDTH_RE, citationTokens, expandCitation, lineKinds, readIndexedLines, stripZeroWidth, unclosedFenceLine } from './index_sentences.mjs';
 
 // 허용값: evidence-matrix-report/scripts/gate.mjs 와 같아야 한다(tests/run_tests.sh 가 대조)
 export const TREATMENTS = ['본안', '부수 사항', '제외'];
@@ -16,24 +16,38 @@ export const VERDICTS = ['AI 잠정 의견(조사관 확정 필요)', '인정', 
 export const ACTIONS = [
   '쟁점 결론에 따른 잠정안', '중징계 요구', '경징계 요구', '징계·시정 요구', '기각(종결)', '일부 요구 · 일부 기각', '판단유보',
 ];
+const DISCIPLINE_ACTIONS = ['중징계 요구', '경징계 요구', '징계·시정 요구', '일부 요구 · 일부 기각'];
 const MISMATCH_TAG = '[보강 확인 필요: 지정 방향과 자료 불일치]';
 const HOLD = '보류';
 
-// 연월일 날짜: 2026. 3. 4. · 2026.03.04 · 2026년 3월 4일 · 2026-03-04 · 2026/3/4. 문서번호(제2026-7-21호, 감사실-2026-7-21)는 날짜가 아니다
+// 연월일 날짜: 2026. 3. 4. · 2026.03.04 · 2026년 3월 4일 · 2026-03-04 · 2026/3/4 · 26. 9. 27. / '26. 9. 27.
+// 문서번호(제2026-7-21호, 감사실-2026-7-21, 2026-01-02-001)는 날짜가 아니다
 const DATE_RE = new RegExp([
   String.raw`(?<!\d)(\d{4})(?:`,
   String.raw`[ \t]*년[ \t]*(\d{1,2})[ \t]*월[ \t]*(\d{1,2})[ \t]*일`,
   String.raw`|\.[ \t]*(\d{1,2})\.[ \t]*(\d{1,2})(?!\d)\.?`,
-  String.raw`|([-/])(\d{1,2})\6(\d{1,2})(?![\d\-/]|[ \t]*호)`,
+  String.raw`|([-/])(\d{1,2})\6(\d{1,2})(?![\d/]|[ \t]*호|-(?!\d{1,2}(?![\d\-/]|[ \t]*호|년|월|시|분|초|명|원|건|회|개|차|간)|(?:0?[1-9]|1[0-2])-\d{1,2}(?![\d\-/]|[ \t]*호)))`,
   ')',
 ].join(''), 'g');
-// 날짜 바로 뒤의 기간 끝: 「11월 3일부터 5일까지」「4. 10.~4. 12.」「4. 10. - 4. 12.」
-const DATE_RANGE_END_RE = /^[ \t]*(?:\([^()\n]{1,5}\))?[ \t]*(?:부터|[~∼～–-])[ \t]*(?:(\d{1,2})[ \t]*(?:월|\.)[ \t]*)?(\d{1,2})[ \t]*(?:일(?!간|차|[ \t]*(?:동안|이내|후|뒤|전))|\.(?![ \t]*\d))/;
+// 2자리 연도 점 표기: 「26. 9. 27.」「'26. 9. 27.」(2000년대·70 이상은 1900년대로 보정)
+const SHORT_DATE_RE = /(?<![\d.])(['’])?(\d{2})\.[ \t]*(\d{1,2})\.[ \t]*(\d{1,2})\.(?!\d|[ \t]*호)/g;
+// 날짜 바로 뒤의 기간 끝: 「11월 3일부터 5일까지」「4. 10.~4. 12.」「9. 18.~9. 27」「2026-09-27-29」「4. 10. - 4. 12.」
+const DATE_RANGE_END_RE = new RegExp([
+  String.raw`^[ \t]*(?:\([^()\n]{1,5}\))?[ \t]*(?:`,
+  String.raw`(?:부터|[~∼～–-])[ \t]*(\d{1,2})(?:`,
+  String.raw`[ \t]*월[ \t]*(\d{1,2})[ \t]*일(?!간|차|[ \t]*(?:동안|이내|후|뒤|전))`,
+  String.raw`|\.[ \t]*(\d{1,2})(?!\d)(?:\.(?![ \t]*\d)|[ \t]*일(?!간|차|[ \t]*(?:동안|이내|후|뒤|전))|(?![./\-\d]|[ \t]*일(?:간|차|[ \t]*(?:동안|이내|후|뒤|전))))`,
+  String.raw`|([-/])(\d{1,2})(?![\d\-/]|[ \t]*호)`,
+  String.raw`)`,
+  String.raw`|(?:부터|[~∼～–-])[ \t]*(\d{1,2})[ \t]*(?:일(?!간|차|[ \t]*(?:동안|이내|후|뒤|전))|\.(?![ \t]*\d))`,
+  String.raw`|[~∼～–-][ \t]*(\d{1,2})(?![\d./\-]|[ \t]*(?:(?:년|월|시간|시|분|초|주|개월|명|원|건|회|개|차|호|간|동안|이내|후|뒤|전|%|배|번)(?![가-힣])|일(?:간|차|[ \t]*(?:동안|이내|후|뒤|전)))|(?:년|월|시간|분|초|개월|명|원|건|회|개|차|호|간)(?:이|가|을|를|은|는|의|에|로|으로|와|과|도|만|씩|까지|부터)(?![가-힣]))`,
+  ')',
+].join(''));
 // 원문에 연도 없이 적힌 날짜: 「5. 15.」「5월 15일」
 const MONTH_DAY_RE = /(?<![\d.\-/])(\d{1,2})(?:\.[ \t]*(\d{1,2})\.(?![ \t]*\d)|[ \t]*월[ \t]*(\d{1,2})[ \t]*일)/g;
 const QUOTE_RE = /["“]([^"“”\n]{2,})["”]/g;
-// 작은따옴표·겹낫표 발언 인용('당장 사표 써라'라고 말하였다 / '…'며 소리쳤다): 말하기 동사·인용 조사가 뒤따를 때만 대조
-const SPEECH_SINGLE_RE = /(?:['‘]([^'‘’\n]{2,})['’]|『([^『』\n]{2,})』)[ \t]*(?:이?라(?:고|며|면서|는)|(?:고|며|면서)[ \t]*(?:말|발언|소리|폭언|지시|외치|욕설|답변|진술|주장|적시|전했|전한|물었|물은|요구|언급|표현|보냈|보낸|적었|적은|했|하였|함))/g;
+// 작은따옴표·겹낫표 발언 인용('당장 사표 써라'라고 말하였다 / '…'며 책상을 쳤다 / '…'는 발언): 발언 맥락일 때만 대조
+const SPEECH_SINGLE_RE = /(?:['‘]([^'‘’\n]{2,})['’]|『([^『』\n]{2,})』)[ \t]*(?:이?라(?:고|며|면서|는)|(?:며|면서)(?=[ \t,.]|$)|고[ \t]*(?:말|발언|소리|폭언|지시|외치|욕설|답변|진술|주장|적시|전했|전한|물었|물은|요구|언급|표현|보냈|보낸|적었|적은|협박|비난|모욕|질책|호통|통보|기재|적혀|적힌|반박|해명|부인|인정|확인|했|하였|함)|는[ \t]*(?:말|발언|소리|폭언|지시|요구|연락|메시지|문자|표현|문구|내용|진술|답변|주장|취지|협박))/g;
 // 법령·규정 약칭 정의: 「… 규정」(이하 "조사규정"이라 한다)
 const ALIAS_QUOTE_RE = /(?:이하|약칭)[ \t]*["“][^"“”\n]{1,30}["”][ \t]*(?:이?라[ \t]*한다|라[ \t]*함)/g;
 // SKILL.md가 제시한 표준 고정 문구(사건 원문 직접 인용이 아님)
@@ -41,8 +55,9 @@ const BOILERPLATE_QUOTES = new Set(['확인되지 않음', '해당 없음', '미
 const UNSURE_RE = /\[(?:확인 필요|보강 확인 필요|적용 조항 확인 필요)/;
 // 날짜 확인 면제는 사실·날짜 미확인 태그에만 적용([적용 조항 확인 필요]는 날짜 검사를 건너뛰지 않음)
 const UNSURE_DATE_RE = /\[(?:확인 필요|보강 확인 필요)/;
-const MAJOR_SECTION_RE = /^(?:[ⅠⅡⅢⅣⅤ]\.|사건\s*개요|쟁점별|확인된\s*사실|조치사항)/;
-const IMP_NEGATE_RE = /(?:해당\s*없음|별도[^\n]{0,12}없|생략|권고\s*없음|권고하지\s*않|해당하지\s*않)/;
+const MAJOR_SECTION_RE = /^(?:[ⅠⅡⅢⅣⅤ]\.|[1-5]\.[ \t]*(?:사건\s*개요|쟁점별|확인된\s*사실|조치사항)|사건\s*개요|쟁점별|확인된\s*사실|조치사항)/;
+const IMP_NEGATE_RE = /(?:해당\s*없음|별도(?:의)?[ \t]*(?:제도개선[ \t]*)?(?:(?:권고|사항|조치|의견|내용)[ \t]*){0,2}(?:은|는|이|가)?[ \t]*없(?:음|다|습니다|으며|고|\.)|생략|권고\s*없음|권고하지\s*않|해당하지\s*않)/;
+const FENCE_DELIM_RE = /^[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+-]*[ \t]*$/;
 // 판단 전 구간에서 혐의를 단정하는 표현(예시 수준. 사람 확인을 대신하지 못함)
 const ASSERT_RE = /(저질렀|일삼|갑질을?[ \t]*(?:했|하였)|가해자|명백히|틀림없)/;
 const HEADING_RE = /^(#{1,6})[ \t]+(.*)$/;
@@ -86,27 +101,51 @@ function isValidDate(y, m, d) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
-// 글 속 연월일 날짜(기간의 끝 날짜 포함, 연도 경계 보정 및 달력상 불가능한 날짜 감지) → [{ key, md, raw, from, to, invalid }]
+// 글 속 연월일 날짜(기간의 끝 날짜·2자리 연도 점 표기 포함, 연도 경계 보정 및 달력상 불가능한 날짜 감지) → [{ key, md, raw, from, to, invalid }]
 function findDates(text) {
   const out = [];
+  const covered = [];
+  const pushDate = (y, m, d, raw, from, allowInvalid) => {
+    const to = from + raw.length;
+    if (isValidDate(y, m, d)) {
+      out.push({ key: `${y}-${m}-${d}`, md: `${m}-${d}`, raw: norm(raw), from, to, invalid: false });
+      return true;
+    }
+    if (allowInvalid && y >= 1900 && y <= 2100) {
+      out.push({ key: `${y}-${m}-${d}`, md: `${m}-${d}`, raw: norm(raw), from, to, invalid: true });
+    }
+    return false;
+  };
+  const checkRangeEnd = (y, m, baseRaw, from, allowInvalid) => {
+    const end = text.slice(from + baseRaw.length).match(DATE_RANGE_END_RE);
+    if (!end) return from + baseRaw.length;
+    const endM = Number(end[1] ?? m);
+    const endD = Number(end[2] ?? end[3] ?? end[5] ?? end[6] ?? end[7]);
+    const endY = end[1] && endM < m ? y + 1 : y;
+    pushDate(endY, endM, endD, baseRaw + end[0], from, allowInvalid);
+    return from + baseRaw.length + end[0].length;
+  };
   for (const hit of text.matchAll(DATE_RE)) {
     if (hit[6] && ['-', '/'].includes(text[hit.index - 1])) continue;
-    const add = (y, m, d, raw) => {
-      if (isValidDate(y, m, d)) {
-        out.push({ key: `${y}-${m}-${d}`, md: `${m}-${d}`, raw: norm(raw), from: hit.index, to: hit.index + raw.length, invalid: false });
-      } else if (y >= 1900 && y <= 2100) {
-        out.push({ key: `${y}-${m}-${d}`, md: `${m}-${d}`, raw: norm(raw), from: hit.index, to: hit.index + raw.length, invalid: true });
-      }
-    };
     const [y, m, d] = [hit[1], hit[2] ?? hit[4] ?? hit[7], hit[3] ?? hit[5] ?? hit[8]].map(Number);
-    add(y, m, d, hit[0]);
-    const end = text.slice(hit.index + hit[0].length).match(DATE_RANGE_END_RE);
-    if (end) {
-      const endM = Number(end[1] ?? m);
-      const endY = end[1] && endM < m ? y + 1 : y;
-      add(endY, endM, Number(end[2]), hit[0] + end[0]);
-    }
+    pushDate(y, m, d, hit[0], hit.index, true);
+    const spanEnd = checkRangeEnd(y, m, hit[0], hit.index, true);
+    covered.push([hit.index, spanEnd]);
   }
+  for (const hit of text.matchAll(SHORT_DATE_RE)) {
+    const from = hit.index;
+    const to = from + hit[0].length;
+    if (covered.some(([s, e]) => from < e && to > s)) continue;
+    const hasQuote = Boolean(hit[1]);
+    const yy = Number(hit[2]);
+    const y = yy >= 70 ? 1900 + yy : 2000 + yy;
+    const m = Number(hit[3]);
+    const d = Number(hit[4]);
+    const allowInvalid = hasQuote || (m >= 1 && m <= 12 && d >= 1 && d <= 31);
+    const ok = pushDate(y, m, d, hit[0], from, allowInvalid);
+    if (ok) checkRangeEnd(y, m, hit[0], from, true);
+  }
+  out.sort((a, b) => a.from - b.from);
   return out;
 }
 
@@ -125,7 +164,6 @@ function hasSegment(text, seg) {
 }
 const label = (prefix, num) => `[${prefix ? `${prefix}-` : ''}S${String(num).padStart(3, '0')}]`;
 const prefixName = (prefix) => prefix || '접두어 없음';
-const withoutCode = (line) => line.replace(/`[^`]*`/g, ' ');
 const unwrapCode = (line) => line.replace(/`([^`\n]*)`/g, '$1');
 const withoutQuotes = (line) => line.replace(QUOTE_RE, ' ');
 const cleanFixedLine = (line) => line.replace(/[*`]/g, '').replace(/^[ \t]*(?:(?:[-+][ \t]+)|(?:>[ \t]*))*/, '').trim();
@@ -193,6 +231,10 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
   const notes = [];
   const lines = draftText.split('\n');
   const kinds = lineKinds(draftText);
+  const openFence = unclosedFenceLine(draftText);
+  if (openFence) {
+    issues.push(`${openFence}번째 줄: 닫히지 않은 코드 블록(\`\`\`/~~~)이 있음`);
+  }
   const allTexts = [...sources.values()].flatMap((s) => [...s.lines.values()]);
   const knownPrefixes = [...sources.keys()].map(prefixName).join(', ');
   let section = '';
@@ -208,13 +250,14 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
   let pendingImprovementHead = false;
 
   lines.forEach((raw, idx) => {
-    if (kinds[idx] !== 'body') return;
+    if (kinds[idx] === 'front') return;
     const at = `${idx + 1}번째 줄`;
     ZERO_WIDTH_RE.lastIndex = 0;
     if (ZERO_WIDTH_RE.test(raw)) {
       issues.push(`${at}: 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있음`);
     }
     const cleanRaw = stripZeroWidth(raw);
+    if (kinds[idx] === 'fence' && FENCE_DELIM_RE.test(cleanRaw)) return;
     const heading = cleanRaw.match(HEADING_RE);
     if (heading) {
       const hasIssue = heading[2].match(/\[(I\d+)\]/);
@@ -231,14 +274,13 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
       }
       return;
     }
-    const line = withoutCode(cleanRaw);
     const textLine = unwrapCode(cleanRaw);
     const unsure = UNSURE_RE.test(cleanRaw);
     const unsureDate = UNSURE_DATE_RE.test(cleanRaw);
 
-    // 1. 근거 번호 실존
+    // 1. 근거 번호 실존(인라인 백틱으로 감싼 위조 번호도 대조)
     const cited = [];
-    const tokens = citationTokens(line);
+    const tokens = citationTokens(textLine);
     for (const { token } of tokens) {
       const { ids, error } = expandCitation(token);
       if (error) { issues.push(`${at}: ${token} ${error}`); continue; }
@@ -299,9 +341,9 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
       issues.push(`${at}: 확인된 사실인데 근거 번호가 없음`);
     }
 
-    // 5. 판단 전 구간의 단정 표현(인용문 안은 제외)
+    // 5. 판단 전 구간의 단정 표현(인용문 안은 제외, 백틱 감싼 표현 포함)
     if (/사건 개요|대조표|확인된 사실/.test(section)) {
-      const hit = withoutQuotes(line).match(ASSERT_RE);
+      const hit = withoutQuotes(textLine).match(ASSERT_RE);
       if (hit) issues.push(`${at}: 판단 전 구간에 단정 표현 "${hit[0]}"`);
     }
 
@@ -318,9 +360,17 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
         orphanVerdicts.push(idx + 1);
       }
     }
-    if (issueId && cleanRaw.includes(MISMATCH_TAG)) held.add(issueId);
+    if (issueId && !/사건 개요|대조표|확인된 사실/.test(section) && cleanRaw.includes(MISMATCH_TAG)) {
+      held.add(issueId);
+    }
     const action = fixed.match(ACTION_LINE_RE);
-    if (action) actions.push({ value: action[1], line: idx + 1 });
+    if (action) {
+      if (/사건 개요|대조표|확인된 사실/.test(section)) {
+        issues.push(`${at}: 「조치 방향」 줄은 Ⅴ. 조치사항 아래에 쓰세요`);
+      } else {
+        actions.push({ value: action[1], line: idx + 1 });
+      }
+    }
     if (/조치/.test(section)) {
       if (pendingImprovementHead && body) {
         if (IMP_NEGATE_RE.test(body)) improvement = false;
@@ -337,6 +387,7 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
   });
 
   if (decisions) {
+    const heldMain = new Set();
     for (const [id, d] of Object.entries(decisions.쟁점)) {
       const found = verdicts.get(id) || [];
       if (d.처리 !== '본안') {
@@ -347,8 +398,10 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
       if (found.length > 1) { issues.push(`[${id}] 「최종 판정: …」 줄이 ${found.length}개(${found.map((v) => v.line).join(', ')}번째 줄)`); continue; }
       const { value, line } = found[0];
       if (value === HOLD) {
-        if (held.has(id)) notes.push(`[${id}] 지정 방향과 자료 불일치로 판정을 보류함(${line}번째 줄). 조사관이 확인한 뒤 결정을 고치거나 보강하세요.`);
-        else issues.push(`[${id}] 최종 판정 "보류"는 「${MISMATCH_TAG}」를 표시한 쟁점에만 씀(${line}번째 줄)`);
+        if (held.has(id)) {
+          heldMain.add(id);
+          notes.push(`[${id}] 지정 방향과 자료 불일치로 판정을 보류함(${line}번째 줄). 조사관이 확인한 뒤 결정을 고치거나 보강하세요.`);
+        } else issues.push(`[${id}] 최종 판정 "보류"는 「${MISMATCH_TAG}」를 표시한 쟁점에만 씀(${line}번째 줄)`);
       } else if (!VERDICTS.includes(value)) {
         issues.push(`[${id}] 최종 판정 "${value}" 은(는) 정해진 값이 아님(${line}번째 줄, ${VERDICTS.join(' / ')} / 보류)`);
       } else if (held.has(id)) {
@@ -365,10 +418,10 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
     else if (actions.length > 1) issues.push(`「조치 방향: …」 줄이 ${actions.length}개(${actions.map((a) => a.line).join(', ')}번째 줄)`);
     for (const { value, line } of actions) {
       if (value === HOLD) {
-        if (held.size > 0) {
-          notes.push(`자료 불일치로 보류된 쟁점(${[...held].map((id) => `[${id}]`).join(', ')})이 있어 조치 방향을 보류함(${line}번째 줄). 조사관이 확인한 뒤 결정을 고치거나 보강하세요.`);
+        if (heldMain.size > 0) {
+          notes.push(`자료 불일치로 보류된 쟁점(${[...heldMain].map((id) => `[${id}]`).join(', ')})이 있어 조치 방향을 보류함(${line}번째 줄). 조사관이 확인한 뒤 결정을 고치거나 보강하세요.`);
         } else {
-          issues.push(`조치 방향 "보류"는 「${MISMATCH_TAG}」로 보류된 쟁점이 있을 때만 씀(${line}번째 줄)`);
+          issues.push(`조치 방향 "보류"는 「${MISMATCH_TAG}」로 보류된 본안 쟁점이 있을 때만 씀(${line}번째 줄)`);
         }
       } else if (value !== decisions.전체_조치) {
         issues.push(`조치 방향 "${value}" 이(가) 조사관 지정 "${decisions.전체_조치}" 과(와) 다름(${line}번째 줄)`);
@@ -383,6 +436,10 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
 
 function loadDecisions(file) {
   const text = readUtf8(file, '결정 파일');
+  ZERO_WIDTH_RE.lastIndex = 0;
+  if (ZERO_WIDTH_RE.test(text)) {
+    throw new UsageError(`"${file}" 에 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다. gate.mjs 로 먼저 검사하세요.`);
+  }
   let dec;
   try {
     dec = JSON.parse(text);
@@ -391,17 +448,29 @@ function loadDecisions(file) {
   }
   const allowDraft = dec && dec.잠정안_허용 === true;
   const validAllowField = !dec || typeof dec !== 'object' || !('잠정안_허용' in dec) || typeof dec.잠정안_허용 === 'boolean';
+  const issueEntries = dec && dec.쟁점 && typeof dec.쟁점 === 'object' && !Array.isArray(dec.쟁점)
+    ? Object.values(dec.쟁점)
+    : [];
   const ok = dec && typeof dec === 'object' && validAllowField
-    && dec.쟁점 && typeof dec.쟁점 === 'object' && !Array.isArray(dec.쟁점)
-    && Object.values(dec.쟁점).every((d) => d && typeof d === 'object' && TREATMENTS.includes(d.처리)
-      && (d.처리 !== '본안' || VERDICTS.includes(d.결론)))
+    && issueEntries.length > 0
+    && issueEntries.every((d) => d && typeof d === 'object' && !Array.isArray(d) && TREATMENTS.includes(d.처리)
+      && (d.처리 === '본안' ? VERDICTS.includes(d.결론) : (d.결론 === undefined || d.결론 === '')))
     && ACTIONS.includes(dec.전체_조치)
     && typeof dec.제도개선_권고 === 'boolean';
   if (!ok) throw new UsageError(`"${file}" 의 형식이 결정 파일과 다릅니다. gate.mjs 로 먼저 검사하세요.`);
   const usesProvisional = dec.전체_조치 === ACTIONS[0]
-    || Object.values(dec.쟁점).some((d) => d.처리 === '본안' && d.결론 === VERDICTS[0]);
+    || issueEntries.some((d) => d.처리 === '본안' && d.결론 === VERDICTS[0]);
   if (usesProvisional && !allowDraft) {
     throw new UsageError(`"${file}" 에 AI 잠정 의견·잠정안이 들어 있으나 "잠정안_허용": true 가 아닙니다. gate.mjs 로 먼저 검사하세요.`);
+  }
+  const mainVerdicts = issueEntries.filter((d) => d.처리 === '본안').map((d) => d.결론);
+  const hasAdmitted = mainVerdicts.some((v) => v === '인정' || v === '일부 인정');
+  const hasAllowableBasis = hasAdmitted || mainVerdicts.includes(VERDICTS[0]);
+  if (DISCIPLINE_ACTIONS.includes(dec.전체_조치) && !hasAllowableBasis) {
+    throw new UsageError(`"${file}" 에 모순된 결정이 있습니다(인정·일부 인정된 본안 쟁점이 없는데 전체_조치가 "${dec.전체_조치}"). gate.mjs 로 먼저 검사하세요.`);
+  }
+  if (dec.전체_조치 === '기각(종결)' && hasAdmitted) {
+    throw new UsageError(`"${file}" 에 모순된 결정이 있습니다(인정·일부 인정된 본안 쟁점이 있는데 전체_조치가 "기각(종결)"). gate.mjs 로 먼저 검사하세요.`);
   }
   return dec;
 }
@@ -416,10 +485,18 @@ function parseArgs(argv) {
       if (arg === '--src') opts.src.push(argv[++i]);
       else if (arg === '--reg') opts.reg.push(argv[++i]);
       else opts.decisions = argv[++i];
+    } else if (arg.startsWith('--src=')) {
+      const v = arg.slice('--src='.length);
+      if (!v) return { error: true };
+      opts.src.push(v);
     } else if (arg.startsWith('--reg=')) {
       const v = arg.slice('--reg='.length);
       if (!v) return { error: true };
       opts.reg.push(v);
+    } else if (arg.startsWith('--decisions=')) {
+      const v = arg.slice('--decisions='.length);
+      if (!v) return { error: true };
+      opts.decisions = v;
     } else if (arg.startsWith('-')) return { error: true };
     else opts.files.push(arg);
   }
