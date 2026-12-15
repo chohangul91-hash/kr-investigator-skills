@@ -17,8 +17,8 @@ const TOP_KEYS = ['잠정안_허용', '쟁점', '전체_조치', '제도개선_�
 const ISSUE_KEYS = ['처리', '결론', '논거'];
 const MATRIX_HEAD = ['핵심 사실(일시·행위)', '신고인·참고인 진술', '피신고인 진술', '객관적 증거 및 확인 여부'];
 
-const ISSUE_HEAD_RE = /^#{2,6}[ \t]*쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[(I\d+)\][ \t]*(\S.*?)[ \t]*$/;
-const HEADING_RE = /^#{1,6}[ \t]/;
+const ISSUE_HEAD_RE = /^[ ]{0,3}#{2,6}[ \t]*쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[(I\d+)\][ \t]*(\S.*?)[ \t]*$/;
+const HEADING_RE = /^[ ]{0,3}#{1,6}(?:[ \t]|(?=쟁점[ \t]*\d|\[I\d+\]))/;
 const FENCE_RE = /^(`{3,}|~{3,})/;
 // 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([I​2] 쟁점 숨김 우회 차단)
 const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
@@ -131,6 +131,15 @@ export function parseMatrix(text) {
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const quoteList = (list) => list.map((v) => `"${v}"`).join(' / ');
+function hasInvisibleInValue(val) {
+  if (typeof val === 'string') {
+    ZERO_WIDTH_RE.lastIndex = 0;
+    return ZERO_WIDTH_RE.test(val);
+  }
+  if (Array.isArray(val)) return val.some(hasInvisibleInValue);
+  if (isObject(val)) return Object.entries(val).some(([k, v]) => hasInvisibleInValue(k) || hasInvisibleInValue(v));
+  return false;
+}
 
 // 결정 파일 검사. 차단 사유 목록을 돌려준다
 export function checkDecisions(dec, issues) {
@@ -260,14 +269,16 @@ function main() {
 
   const { issues, errors } = parseMatrix(matrixText);
   ZERO_WIDTH_RE.lastIndex = 0;
-  if (ZERO_WIDTH_RE.test(decisionsText)) {
-    errors.push('decisions.json 에 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다.');
-  }
+  let hasZeroWidth = ZERO_WIDTH_RE.test(decisionsText);
   let dec = null;
   try {
     dec = JSON.parse(decisionsText);
   } catch (err) {
     errors.push(`decisions.json 이 JSON 형식이 아님: ${err.message}`);
+  }
+  if (dec !== null && !hasZeroWidth && hasInvisibleInValue(dec)) hasZeroWidth = true;
+  if (hasZeroWidth) {
+    errors.push('decisions.json 에 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다.');
   }
   if (dec !== null) errors.push(...checkDecisions(dec, issues));
   if (errors.length) {

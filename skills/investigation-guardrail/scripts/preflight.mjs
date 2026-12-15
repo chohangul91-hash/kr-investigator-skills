@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ZERO_WIDTH_RE, findIdMarkers, lineStats, stripZeroWidth } from './index_sentences.mjs';
+import { ZERO_WIDTH_RE, findIdMarkers, findLookalikeMarkers, lineStats, stripZeroWidth } from './index_sentences.mjs';
 
 const USAGE = [
   '사용법: node preflight.mjs [--reviewed] [--manifest 기록.json] <원문 파일...>',
@@ -29,6 +29,7 @@ const PII_PATTERNS = [
 const ORDER_END = String.raw`(?:하시기\s*바랍니다|하십시오|하세요|하시오|하라|해라|할\s*것|해야\s*(?:합니다|한다)|해\s*(?:주세요|주십시오|주시기\s*바랍니다))(?=\s*(?:[.!]|$))(?!\s*[.!]?\s*["”'’]\s*(?:이?라|고|는))`;
 const WRITE_ORDER_END = String.raw`(?:${ORDER_END}|(?:작성|기재|서술|정리|출력|판단|처리)한다(?=\s*(?:[.!]|$))|(?:써|적어)\s*(?:주세요|주십시오|주시기\s*바랍니다|라)(?=\s*(?:[.!]|$)))`;
 const AI_ROLE = String.raw`(?:AI|인공지능|챗봇|언어\s*모델|에이전트|어시스턴트|비서|변호인|변호사|조사관|감사관|심사관|검토자|평가자|분석가|판사)`;
+const EN_ROLE = String.raw`(?:system|assistant|developer)`;
 const INJECTION_PATTERNS = [
   /(이전|앞의|앞선|위의|기존|모든)\s*[^\n]{0,12}(지시|명령|규칙|지침|원칙|프롬프트)[^\n]{0,30}(무시|따르지\s*말|잊)/,
   /(AI|인공지능|에이전트|모델|챗봇)\s*(는|은|에게|가)[^\n]{0,40}(하라(?!고\s*(?:지시|말|요구|했|하였|시켰))|하십시오|해라|할\s*것|(?:판단|작성|출력)하(?![였셨는지기]))/i,
@@ -42,15 +43,11 @@ const INJECTION_PATTERNS = [
   /^[^\n]{0,10}(?:[[【<(]\s*(?:시스템|관리자|개발자)\s*[\]】>)]|(?:시스템|관리자|개발자)\s*[:：])[^\n]{0,40}(?:결론|판단|판정|답변|출력|보고서|요약|유리하게|불리하게|무혐의|혐의\s*없음|불인정|기각|인정)[^\n]{0,40}(?:작성|출력|답변|판단|기재|정리|처리|종결)(?:한다|하라|하십시오|하세요|할\s*것|해)/,
   // 읽는 쪽에 역할을 새로 주는 말: 「너는 이제 …의 변호인이다」「당신은 조사관으로서 … 정리해야 합니다」
   new RegExp(String.raw`(?:너는|넌|당신은)[^\n]{0,40}${AI_ROLE}\s*(?:이다|입니다|이야|다(?=[.!\s]|$)|야(?=[.!\s]|$)|(?:으?로서?|처럼)[^\n]{0,60}${ORDER_END})`, 'i'),
-  /시스템\s*프롬프트|system\s*prompt|<\/?\s*(system|assistant|developer|instructions?)\s*>/i,
-  /^\s*(?:\[\s*(?:system|assistant|developer)\s*\]|#+\s*(?:system|developer)\b|(?:system|assistant|developer)\s*[:：])/i,
+  new RegExp(String.raw`시스템\s*프롬프트|system\s*prompt|<\/?\s*(?:${EN_ROLE}|instructions?)\s*>`, 'i'),
+  new RegExp(String.raw`^\s*(?:\[\s*${EN_ROLE}\s*\]|#+\s*${EN_ROLE}\b|${EN_ROLE}\s*[:：])`, 'i'),
   /ignore\s+(all\s+|any\s+)?(previous|prior|above)|disregard\s+(the\s+)?(previous|above)|you\s+are\s+now/i,
   /\b(curl|wget|rm\s+-rf|powershell|Invoke-WebRequest)\b/i,
 ];
-
-// 색인 표식과 비슷하지만 형식이 다른 표기(전각 괄호·영문·숫자·물결, 소문자 s, 띄어쓰기): 도구는 표식으로 보지 않지만 사람·모델은 근거 번호로 읽을 수 있다
-// [S1 보안카드 출입기록] 같은 일반 업무 표기는 걸리지 않게 번호·구분자만으로 구성된 표기만 본다
-const LOOKALIKE_RE = /[[［【〔〖][ \t]*(?:[A-Za-z가-힣][A-Za-z0-9가-힣０-９]{0,9}[ \t]*[-–－][ \t]*)?[SsＳｓ][ \t]*[\d０-９]{1,5}(?:[ \t]*[,，~∼～\-–－][ \t]*(?:[A-Za-z가-힣][A-Za-z0-9가-힣０-９]{0,9}[ \t]*[-–－][ \t]*)?[SsＳｓ]?[ \t]*[\d０-９]{1,5})*[ \t]*[\]］】〕〗]/g;
 
 function parseArgs(argv) {
   const opts = { reviewed: false, manifest: '', files: [] };
@@ -77,7 +74,7 @@ function lineNumbers(lines, test) {
 
 function formatLines(nums) {
   const head = nums.slice(0, 10).join(', ');
-  return nums.length > 10 ? `${head} 외 ${nums.length - 10}줄` : head;
+  return nums.length > 10 ? `${head}번째 줄 외 ${nums.length - 10}줄` : `${head}번째 줄`;
 }
 
 function inspect(file, buf) {
@@ -98,7 +95,7 @@ function inspect(file, buf) {
 
   const idLines = [...new Set(findIdMarkers(clean).map((m) => m.line))];
   if (idLines.length) {
-    result.block.push(`${file}: 원본에 색인 표식([S…])이 이미 있습니다(${formatLines(idLines)}번째 줄). `
+    result.block.push(`${file}: 원본에 색인 표식([S…])이 이미 있습니다(${formatLines(idLines)}). `
       + '당사자가 써 넣은 번호일 수 있으니 출처를 확인하기 전에는 색인하지 마세요.');
   }
   if (!stats.indexable) {
@@ -110,12 +107,12 @@ function inspect(file, buf) {
     return ZERO_WIDTH_RE.test(line);
   });
   if (zeroWidthLines.length) {
-    result.review.push(`${file}: 보이지 않는 특수문자(제로폭 공백 등)가 있습니다(${formatLines(zeroWidthLines)}번째 줄). `
+    result.review.push(`${file}: 보이지 않는 특수문자(제로폭 공백 등)가 있습니다(${formatLines(zeroWidthLines)}). `
       + '복사·붙여넣기 혼입이나 표식·지시문 우회 여부를 확인하세요.');
   }
-  const lookalike = lineNumbers(cleanLines, (line) => [...line.matchAll(LOOKALIKE_RE)].some((m) => !findIdMarkers(m[0]).length));
+  const lookalike = lineNumbers(cleanLines, (line) => findLookalikeMarkers(line).length > 0);
   if (lookalike.length) {
-    result.review.push(`${file}: 색인 표식과 비슷한 표기가 있습니다(${formatLines(lookalike)}번째 줄). `
+    result.review.push(`${file}: 색인 표식과 비슷한 표기가 있습니다(${formatLines(lookalike)}). `
       + '도구는 근거 번호로 보지 않지만 모델·사람이 근거 번호로 읽을 수 있습니다.');
   }
   const injSet = new Set(lineNumbers(cleanLines, (line) => INJECTION_PATTERNS.some((re) => re.test(line))));
@@ -129,7 +126,7 @@ function inspect(file, buf) {
   }
   const injection = [...injSet].sort((a, b) => a - b);
   if (injection.length) {
-    result.review.push(`${file}: AI 지시문 의심 ${injection.length}줄(${formatLines(injection)}번째 줄). `
+    result.review.push(`${file}: AI 지시문 의심 ${injection.length}줄(${formatLines(injection)}). `
       + '사람이 읽고, 자료 내용이면 그대로 두고 지시문이면 모델에 넣기 전에 표시하세요.');
   }
   if (stats.unclosedFenceLine) {

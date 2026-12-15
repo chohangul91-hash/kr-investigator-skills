@@ -22,11 +22,24 @@ const LINE_CITE_RE = new RegExp(`^([ \\t]*)${CITE_TOKEN}[ \\t]?`, 'gm');
 const INLINE_CITE_RE = new RegExp(`[ \\t]*${CITE_TOKEN}`, 'g');
 const ANY_CITE_BLOCK_RE = new RegExp(CITE_TOKEN, 'g');
 const HAS_CITE_BLOCK_RE = new RegExp(CITE_TOKEN);
+const EXACT_CITE_TOKEN_RE = new RegExp(`^${CITE_TOKEN}$`);
+// 색인 표식과 비슷하지만 형식이 다른 표기(전각 괄호·영문·숫자·구분자, 엠대시·가운뎃점, 소문자 s, 띄어쓰기):
+// 도구는 표준 표식으로 처리하지 않지만 사람·모델은 근거 번호로 읽을 수 있으므로 preflight·check_draft 가 공통으로 탐지한다.
+// [S1 보안카드 출입기록] 같은 일반 업무 표기는 걸리지 않게 번호·구분자만으로 구성된 표기만 본다.
+const LOOKALIKE_PREFIX_PAT = String.raw`[A-Za-zＡ-Ｚａ-ｚ가-힣][A-Za-z0-9Ａ-Ｚａ-ｚ０-９가-힣]{0,9}[ \t]*[-–—－][ \t]*`;
+export const LOOKALIKE_CITE_RE = new RegExp(
+  String.raw`[[［【〔〖][ \t]*(?:${LOOKALIKE_PREFIX_PAT})?[SsＳｓ][ \t]*[\d０-９]{1,5}(?:[ \t]*[,，·ㆍ~∼～\-–—－][ \t]*(?:${LOOKALIKE_PREFIX_PAT})?[SsＳｓ]?[ \t]*[\d０-９]{1,5})*[ \t]*[\]］】〕〗]`,
+  'g'
+);
 
 // 구분선(---, ***, ___) 줄은 근거 문장이 아니므로 색인하지 않는다
 const THEMATIC_BREAK_RE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-// YAML 머리말의 최상위 "키: 값" 줄과 머리말이 아닌 마크다운 제목·고정 판정 줄
-const YAML_KEY_RE = /^[\w가-힣][\w가-힣 .-]*:(?:[ \t].*|[ \t]*)$/;
+// YAML 머리말: 식별자 키("key: value")·블록 스칼라(|/>)·컬렉션(중첩 키·목록) 구조만 허용한다.
+// 숫자 목록("1. 사건 개요:")·공백 포함 문장·스칼라 뒤 들여쓴 산문·제목(#)·근거 표식·고정 판정 줄은 머리말이 아니다
+const YAML_KEY_RE = /^([A-Za-z가-힣_][A-Za-z0-9가-힣_-]*)[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/;
+const YAML_NESTED_KEY_RE = /^[ \t]+([A-Za-z가-힣_][A-Za-z0-9가-힣_-]*)[ \t]*:(?:[ \t].*|[ \t]*)$/;
+const YAML_LIST_ITEM_RE = /^[ \t]*-(?:[ \t].*)?$/;
+const YAML_BLOCK_SCALAR_RE = /^[|>][+-]?\d?[ \t]*(?:#.*)?$/;
 const YAML_NON_FRONT_RE = /^(?:#{1,6}[ \t]|최종[ \t]*판정[ \t]*[:：]|조치[ \t]*방향[ \t]*[:：])/;
 
 // 자모가 풀린 한글(NFD, 맥에서 온 글·일부 PDF 추출 글)은 합친다(NFC). 풀린 채로 두면 「[신고-S002]」 같은 위조 표식을 못 찾는다
@@ -35,27 +48,33 @@ function normalize(text) {
 }
 
 // 첫 줄 '---' 뒤에 유효한 YAML "키: 값" 구조만 이어지다 '---'로 닫힐 때만 YAML 머리말로 본다.
-// 마크다운 제목(#), 근거 번호 표식([S…]), 고정 줄(최종 판정:/조치 방향:), 키 없는 목록(- …), 키 없는 빈 블록은 머리말이 아니다
+// 마크다운 제목(#), 근거 번호 표식([S…]), 고정 줄(최종 판정:/조치 방향:), 번호 제목("1. 사건 개요:"),
+// 스칼라 값 뒤의 들여쓴 산문, 키 없는 목록(- …), 키 없는 빈 블록은 머리말이 아니다
 function frontmatterEnd(lines) {
   if (lines[0]?.trim() !== '---') return -1;
   let hasKey = false;
-  let expectList = false;
+  let indentMode = 'none'; // 'none' | 'collection' | 'block_scalar'
   for (let i = 1; i < lines.length; i++) {
     const plain = stripZeroWidth(lines[i]);
     if (plain.trim() === '---') return hasKey ? i : -1;
     if (YAML_NON_FRONT_RE.test(plain.trimStart()) || HAS_CITE_BLOCK_RE.test(plain)) return -1;
     if (/^[ \t]*$/.test(plain)) continue;
     if (/^[ \t]+\S/.test(plain)) {
-      if (!hasKey) return -1;
-      continue;
+      if (indentMode === 'block_scalar') continue;
+      if (indentMode === 'collection' && (YAML_LIST_ITEM_RE.test(plain) || YAML_NESTED_KEY_RE.test(plain))) continue;
+      return -1;
     }
     if (/^-(?:[ \t].*)?$/.test(plain)) {
-      if (!expectList) return -1;
+      if (indentMode !== 'collection') return -1;
       continue;
     }
-    if (YAML_KEY_RE.test(plain)) {
+    const km = plain.match(YAML_KEY_RE);
+    if (km) {
       hasKey = true;
-      expectList = /:[ \t]*$/.test(plain);
+      const val = (km[2] ?? '').trim();
+      if (!val) indentMode = 'collection';
+      else if (YAML_BLOCK_SCALAR_RE.test(val)) indentMode = 'block_scalar';
+      else indentMode = 'none';
       continue;
     }
     return -1;
@@ -108,7 +127,7 @@ export function isValidPrefix(prefix) {
 function bodyLineType(line) {
   const trimmed = line.trim();
   if (!trimmed) return 'blank';
-  if (/^#{1,6}\s/.test(trimmed)) return 'heading';
+  if (/^[ ]{0,3}#{1,6}\s/.test(line)) return 'heading';
   if (/^\|/.test(trimmed)) return 'table';
   if (THEMATIC_BREAK_RE.test(trimmed)) return 'break';
   if (EXISTING_LINE_CITE_RE.test(line)) return 'cited';
@@ -155,6 +174,13 @@ export function lineKinds(text) {
 // 한 줄 안의 인용 표식들([S001], [신고-S003, 진술-S010], [S001-S003] …)
 export function citationTokens(line) {
   return [...String(line).matchAll(ANY_CITE_BLOCK_RE)].map((m) => ({ token: m[0], index: m.index }));
+}
+
+// 한 줄 안의 표준 표식과 비슷한 비표준 표기들(［신고-S999］, [신고-S001，S999], [Ａ-S001], [S001—S003] …)
+export function findLookalikeMarkers(line) {
+  return [...String(line).matchAll(LOOKALIKE_CITE_RE)]
+    .map((m) => m[0])
+    .filter((tok) => !EXACT_CITE_TOKEN_RE.test(tok));
 }
 
 // 색인본 읽기: 본문 줄 맨 앞의 단일 표식만(index 출력 형식) → { line, prefix, num, text }
@@ -209,7 +235,7 @@ export function expandCitation(token) {
 function formatLines(nums) {
   const uniq = [...new Set(nums)];
   const head = uniq.slice(0, 10).join(', ');
-  return uniq.length > 10 ? `${head} 외 ${uniq.length - 10}줄` : head;
+  return uniq.length > 10 ? `${head}번째 줄 외 ${uniq.length - 10}줄` : `${head}번째 줄`;
 }
 
 // 색인 전 점검. 문제가 있으면 사람이 읽을 사유 문자열, 없으면 ''
@@ -219,7 +245,7 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
   const markers = findIdMarkers(text);
   if (!append) {
     if (!markers.length) return '';
-    return `원본에 색인 표식([S…])이 이미 있습니다: ${formatLines(markers.map((m) => m.line))}번째 줄. `
+    return `원본에 색인 표식([S…])이 이미 있습니다: ${formatLines(markers.map((m) => m.line))}. `
       + '당사자가 미리 써 넣었거나 이미 색인한 파일일 수 있어 색인하지 않았습니다. 원본을 확인하세요'
       + '(이 도구로 색인한 파일에 줄을 더 붙일 때만 --append).';
   }
@@ -227,7 +253,7 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
   const foreign = body.filter((m) => m.ids.some((id) => id.prefix !== prefix));
   if (foreign.length) {
     const want = prefix ? `접두어 "${prefix}"` : '접두어 없음';
-    return `기존 표식의 접두어가 지정한 값(${want})과 다릅니다: ${formatLines(foreign.map((m) => m.line))}번째 줄. `
+    return `기존 표식의 접두어가 지정한 값(${want})과 다릅니다: ${formatLines(foreign.map((m) => m.line))}. `
       + '다른 자료의 색인본이거나 접두어를 잘못 지정했습니다.';
   }
   const rawLines = normalize(text).split('\n');
@@ -241,7 +267,7 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
     }
   }
   if (hiddenMarkerLines.length) {
-    return `표식 안에 보이지 않는 제어문자가 들어 있습니다: ${formatLines(hiddenMarkerLines)}번째 줄. `
+    return `표식 안에 보이지 않는 제어문자가 들어 있습니다: ${formatLines(hiddenMarkerLines)}. `
       + '위조되었거나 손상된 색인본일 수 있어 색인하지 않았습니다.';
   }
   const seen = new Map();
@@ -259,7 +285,7 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
     }
   }
   if (dup.length) {
-    return `같은 번호의 표식이 여러 줄에 있습니다: ${formatLines(dup.sort((a, b) => a - b))}번째 줄. `
+    return `같은 번호의 표식이 여러 줄에 있습니다: ${formatLines(dup.sort((a, b) => a - b))}. `
       + '위조되었거나 손으로 고친 색인본일 수 있어 색인하지 않았습니다.';
   }
   return '';
@@ -310,7 +336,6 @@ export function indexSentences(text, { prefix = '' } = {}) {
   }).join('\n');
 }
 
-const EXACT_CITE_TOKEN_RE = new RegExp(`^${CITE_TOKEN}$`);
 export function stripSentenceIds(text) {
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
