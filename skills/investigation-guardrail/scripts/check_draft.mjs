@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ZERO_WIDTH_RE, citationTokens, expandCitation, findLookalikeMarkers, lineKinds, readIndexedLines, stripZeroWidth, unclosedFenceLine } from './index_sentences.mjs';
+import { ZERO_WIDTH_RE, citationTokens, expandCitation, findLookalikeMarkers, lineKinds, normalizeHorizSpace, readIndexedLines, stripZeroWidth, unclosedFenceLine } from './index_sentences.mjs';
 
 // 허용값: evidence-matrix-report/scripts/gate.mjs 와 같아야 한다(tests/run_tests.sh 가 대조)
 export const TREATMENTS = ['본안', '부수 사항', '제외'];
@@ -24,39 +24,45 @@ const HOLD = '보류';
 
 // 연월일 날짜: 2026. 3. 4. · 2026.03.04 · 2026년 3월 4일 · 2026-03-04 · 2026/3/4 · 26. 9. 27. / 26.09.27 / 26-09-27 / 26/09/27 / 26년 9월 27일
 // 문서번호(제2026-7-21호, 감사실-2026-7-21, 2026-01-02-001)는 날짜가 아니다
+const SEP_DATE_END_GUARD = String.raw`(?![\d/]|[ \t]*호|-(?!\d{1,2}(?![\d\-/]|[ \t]*호|년|월|시|분|초|명|원|건|회|개|차|간)|(?:0?[1-9]|1[0-2])(?:-\d{1,2}|\/\d{1,2})(?![\d\-/]|[ \t]*호)|(?:19|20)?\d{2}(?:-\d{1,2}-\d{1,2}|\/\d{1,2}\/\d{1,2})(?![\d\-/]|[ \t]*호)))`;
 const DATE_RE = new RegExp([
   String.raw`(?<!\d)(\d{4})(?:`,
   String.raw`[ \t]*년[ \t]*(\d{1,2})[ \t]*월[ \t]*(\d{1,2})[ \t]*일`,
   String.raw`|\.[ \t]*(\d{1,2})\.[ \t]*(\d{1,2})(?!\d)\.?`,
-  String.raw`|([-/])(\d{1,2})\6(\d{1,2})(?![\d/]|[ \t]*호|-(?!\d{1,2}(?![\d\-/]|[ \t]*호|년|월|시|분|초|명|원|건|회|개|차|간)|(?:0?[1-9]|1[0-2])(?:-\d{1,2}|\/\d{1,2})(?![\d\-/]|[ \t]*호)|(?:19|20)\d{2}(?:-\d{1,2}-\d{1,2}|\/\d{1,2}\/\d{1,2})(?![\d\-/]|[ \t]*호)))`,
+  String.raw`|([-/])(\d{1,2})\6(\d{1,2})${SEP_DATE_END_GUARD}`,
   ')',
 ].join(''), 'g');
 // 2자리 연도 표기: 점·년월일·하이픈·슬래시 (2000년대·70 이상은 1900년대로 보정)
 const SHORT_DATE_DOT_RE = /(?<![\d.])(['‘’])?(\d{2})\.[ \t]*(\d{1,2})\.[ \t]*(\d{1,2})(\.)?(?![\d.]|[ \t]*호)/g;
 const SHORT_DATE_KO_RE = /(?<!\d)(['‘’])?(\d{2})[ \t]*년[ \t]*(\d{1,2})[ \t]*월[ \t]*(\d{1,2})[ \t]*일(?!간|차)/g;
-const SHORT_DATE_SEP_RE = /(?<![\d\-/A-Za-z가-힣])(['‘’])?(\d{2})([-/])(\d{1,2})\3(\d{1,2})(?![\d\-/]|[ \t]*호)/g;
+const SHORT_DATE_SEP_RE = new RegExp(String.raw`(?<![\dA-Za-z가-힣])(['‘’])?(\d{2})([-/])(\d{1,2})\3(\d{1,2})${SEP_DATE_END_GUARD}`, 'g');
+const SHORT_DATE_PARTICLE_RE = /^(?:에|부터|까지|경|쯤|자로|경에|에는|에도|부터는|[(\s]*[월화수목금토일](?:\)|요일))/;
 const VERSION_PREFIX_RE = /(?:v|ver\.?|version|node|python|ios|macos|os|chrome|edge|safari|firefox|windows|ubuntu)[ \t]*$/i;
-// 하이픈 연접 기간(2026-09-18-2026-09-27, 2026/09/27-2026/09/18)에서 뒤 날짜 앞이 문서번호 접두가 아닌 날짜인지 판별
-const PREV_DATE_TAIL_RE = /(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}\.[ \t]*\d{1,2}\.[ \t]*\d{1,2}\.?)$/;
+// 하이픈 연접 기간(2026-09-18-2026-09-27, 26-09-18-26-09-27)에서 뒤 날짜 앞이 문서번호 접두가 아닌 날짜인지 판별
+const PREV_DATE_TAIL_RE = /(?:\d{2,4}[-/]\d{1,2}[-/]\d{1,2}|\d{2,4}\.[ \t]*\d{1,2}\.[ \t]*\d{1,2}\.?)$/;
 // 날짜 바로 뒤의 기간 끝: 「11월 3일부터 5일까지」「4. 10.~4. 12.」「9. 18.~9. 27」「2026-09-27-29」「4. 10. - 4. 12.」
-// 시각(10:00)·천 단위 금액(2,000원)·중첩 범위(3~4층)·영문 단위(10km)·한글 단위(3층·2팀·1매)는 날짜 기간이 아니다
+// 시각(10:00)·천 단위 금액(2,000원)·금액/수량(3.5억·1.5시간)·중첩 범위(3~4층)·영문 단위(10km)·한글 단위(3층·2팀·1매)는 날짜 기간이 아니다
+const RANGE_UNIT_GUARD = String.raw`(?![\d./\-%A-Za-z]|:\d|,\d|[~∼～\-–]\d|(?!(?:까지|부터|에|의|은|는|이|가|을|를|경|쯤)(?![가-힣]))[가-힣]|[ \t]+(?:(?:년|월|시간|시|분|초|주|개월|명|원|억|만|천|건|회|개|차|호|간|층|팀|매|쪽|부|실|동|호실|페이지|교시|동안|이내|후|뒤|전|%|배|번)(?![가-힣])|일(?:간|차|[ \t]*(?:동안|이내|후|뒤|전))))`;
 const DATE_RANGE_END_RE = new RegExp([
   String.raw`^[ \t]*(?:\([^()\n]{1,5}\))?[ \t]*(?:`,
   String.raw`(?:부터|[~∼～–-])[ \t]*(\d{1,2})(?:`,
   String.raw`[ \t]*월[ \t]*(\d{1,2})[ \t]*일(?!간|차|[ \t]*(?:동안|이내|후|뒤|전))`,
-  String.raw`|\.[ \t]*(\d{1,2})(?!\d)(?:\.(?![ \t]*\d)|[ \t]*일(?!간|차|[ \t]*(?:동안|이내|후|뒤|전))|(?![./\-\d]|[ \t]*일(?:간|차|[ \t]*(?:동안|이내|후|뒤|전))))`,
-  String.raw`|([-/])(\d{1,2})(?![\d\-/]|[ \t]*호)`,
+  String.raw`|\.[ \t]*(\d{1,2})(?!\d)(?:\.(?![ \t]*\d)|[ \t]*일(?!간|차|[ \t]*(?:동안|이내|후|뒤|전))|${RANGE_UNIT_GUARD})`,
+  String.raw`|([-/])(\d{1,2})${RANGE_UNIT_GUARD}`,
   String.raw`)`,
   String.raw`|(?:부터|[~∼～–-])[ \t]*(\d{1,2})[ \t]*(?:일(?!간|차|[ \t]*(?:동안|이내|후|뒤|전))|\.(?![ \t]*\d))`,
-  String.raw`|[~∼～–-][ \t]*(\d{1,2})(?![\d./\-%A-Za-z]|:\d|,\d|[~∼～\-–]\d|(?!(?:까지|부터|에|의|은|는|이|가|을|를|경|쯤)(?![가-힣]))[가-힣]|[ \t]+(?:(?:년|월|시간|시|분|초|주|개월|명|원|건|회|개|차|호|간|층|팀|매|쪽|부|실|동|호실|페이지|교시|동안|이내|후|뒤|전|%|배|번)(?![가-힣])|일(?:간|차|[ \t]*(?:동안|이내|후|뒤|전))))`,
+  String.raw`|[~∼～–-][ \t]*(\d{1,2})${RANGE_UNIT_GUARD}`,
   ')',
 ].join(''));
 // 원문에 연도 없이 적힌 날짜: 「5. 15.」「5월 15일」
 const MONTH_DAY_RE = /(?<![\d.\-/])(\d{1,2})(?:\.[ \t]*(\d{1,2})\.(?![ \t]*\d)|[ \t]*월[ \t]*(\d{1,2})[ \t]*일)/g;
-const QUOTE_RE = /["“]([^"“”\n]{2,})["”]/g;
-// 작은따옴표·겹낫표 발언 인용: 조사(이라고/이라며/이라는/며/고/는) 뒤 절 문맥을 구조적으로 판별해
-// 부사·목적어가 낀 발언('…'고 수차례 고성을 질렀다 / 직접 지시하였다 / 문자를 보냈다)까지 포괄하고 비발언 개념 서술은 제외한다
-const SINGLE_QUOTE_SPAN_RE = /['‘]([^'‘’\n]{2,})['’]|『([^『』\n]{2,})』/g;
+const QUOTE_RE = /"([^"\n]{2,})"|“([^“”\n]{2,})”/g;
+// 약식 연도('26. 9. 18.)와 영문 축약(don't)의 아포스트로피는 작은따옴표 짝짓기에서 제외한다
+const APOSTROPHE_RE = /(?<![A-Za-z0-9가-힣])['‘’](?=\d{2}[ \t]*[.년/-])|(?<=[A-Za-z])['‘’](?=[A-Za-z])/g;
+// 작은따옴표·겹낫표·홑낫표 발언 인용: 조사(이라고/이라며/이라는/이라/며/하고/고/는) 뒤 절 문맥을 구조적으로 판별해
+// 부사·목적어가 낀 발언('…'고 수차례 고성을 질렀다 / 직접 지시하였다 / 문자를 보냈다)까지 포괄하고 비발언 개념·법령명 서술은 제외한다
+const SINGLE_QUOTE_SPAN_RE = /'([^'\n]{2,})'|‘([^‘’\n]{2,})’|『([^『』\n]{2,})』|「([^「」\n]{2,})」/g;
+const DOC_LAW_NAME_RE = /(?:규정|규칙|법률?|시행령|시행규칙|조례|지침|내규|세칙|요강|준칙|강령|예규|훈령|고시|매뉴얼|지침서|보고서|계획서|신고서|진술서|확인서|조서|소명서|의견서|경위서|결과서|통지서|요구서|요청서|결정서|처분서|계약서|협약서|각서|서약서|공문|회의록|녹취록|대조표|편람|안내서|기준)$/;
 const NON_SPEECH_PRED_RE = /^[ \t]*(?:판단|규정|정의|분류|평가|해석|볼[ \t]*수|보[았인]|본다|여[겨기]|불[리려]|칭[하해]|명명|일컫|간주|인식|지칭)/;
 const NON_SPEECH_NOUN_RE = /^[ \t]*(?:쟁점|요건|개념|유형|사유|항목|제목|명칭|기준|원칙|행위|용어|표현은|분류|범주|정의|규정|조항|혐의|의혹|문제|사안|사건|단어)/;
 const SPEECH_VERB_RE = /(?:말|발언|소리|고성|폭언|지시|외치|외쳤|욕(?:했|한|하|설)|따졌|따진|따지|다그쳤|다그친|윽박질렀|윽박지른|꾸짖었|꾸짖은|답변|답했|진술|주장|적시|전했|전한|물었|물은|요구|언급|표현|보냈|보낸|적었|적은|협박|비난|모욕|질책|호통|통보|기재|적혀|적힌|반박|해명|부인|인정|확인|들었|들은|질렀|지른|문자|메시지|연락|했|하였|함|한다(?=[ \t,.]|$))/;
@@ -70,10 +76,10 @@ const UNSURE_RE = /\[(?:확인 필요|보강 확인 필요|적용 조항 확인 
 const UNSURE_DATE_RE = /\[(?:확인 필요|보강 확인 필요)/;
 const SECTION_TITLE_PAT = String.raw`(?:사건\s*개요|진술\s*대조(?:표)?|대조표|확인된\s*사실|쟁점별(?:\s*판단|\s*정리|\s*검토)?|판단(?:[ \t]*(?:및|과)[ \t]*결론)?|결론|조치(?:[ \t]*(?:사항|의견|방향|계획))?)`;
 const MAJOR_SECTION_RE = new RegExp(`^(?:[ⅠⅡⅢⅣⅤ]\\.|(?:I{1,3}|IV|V)\\.|(?:[1-5]\\.[ \\t]*)?${SECTION_TITLE_PAT})`);
-const IMP_NEGATE_RE = /(?:해당\s*(?:사항\s*)?없(?:음(?![가-힣])|다|습니다)|별도(?:의)?[ \t]*(?:제도개선[ \t]*)?(?:(?:권고|사항|조치|의견|내용)[ \t]*){0,2}(?:은|는|이|가)?[ \t]*없(?:음|다|습니다|으며|고|\.)|생략|권고\s*없(?:음(?![가-힣])|다|습니다)|(?:권고|병행|실시|해당)하지\s*않|아니[요오](?![가-힣])|미병행|미실시|불필요|대상[이]?\s*아니|(?:제도개선(?:[ \t]*권고(?:[ \t]*사항)?)?)[ \t]*(?:[:：]|은|는|이|가)?[ \t]*없(?:음(?![가-힣])|다|습니다|\.))/;
+const IMP_NEGATE_RE = /(?:해당\s*(?:사항\s*)?없(?:음(?![가-힣])|다|습니다)|별도(?:의)?[ \t]*(?:제도개선[ \t]*)?(?:(?:권고|사항|조치|의견|내용)[ \t]*){0,2}(?:은|는|이|가)?[ \t]*없(?:음|다|습니다|으며|고|\.)|생략|권고\s*없(?:음(?![가-힣])|다|습니다)|(?:권고|병행|실시|해당)하지\s*않|(?:필요(?:하지|치)|요하지)\s*않(?:음(?![가-힣])|다|습니다|으며|고|\.)|아니[요오](?![가-힣])|미병행|미실시|불필요|대상[이]?\s*아니|(?:제도개선(?:[ \t]*권고(?:[ \t]*사항)?)?)[ \t]*(?:[:：]|은|는|이|가)?[ \t]*없(?:음(?![가-힣])|다|습니다|\.))/;
 const IMP_BARE_NEG_RE = /^(?:없(?:음|다|습니다)?|해당\s*(?:사항\s*)?없(?:음|다|습니다)?|생략|아니[요오]|미병행|미실시|불필요|n\/a|none|-+)[ \t.]*$/i;
 const BARE_IMP_LABEL_RE = /^[-*• \t*]*(?:제도개선(?:[ \t]*권고(?:[ \t]*사항)?)?)[ \t*]*[:：]?[ \t]*$/;
-const FENCE_DELIM_RE = /^[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+-]*[ \t]*$/;
+const FENCE_DELIM_RE = /^[ ]{0,3}(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+-]*[ \t]*$/;
 // 판단 전 구간에서 혐의를 단정하는 표현(예시 수준. 사람 확인을 대신하지 못함)
 const ASSERT_RE = /(저질렀|일삼|갑질을?[ \t]*(?:했|하였)|가해자|명백히|틀림없)/;
 // CommonMark 규격에 맞춰 0~3칸 들여쓴 ATX 제목을 인식한다(4칸 이상은 들여쓰기 코드 블록)
@@ -118,8 +124,9 @@ function isValidDate(y, m, d) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
-// 글 속 연월일 날짜(기간의 끝 날짜·2자리 연도 점 표기 포함, 연도 경계 보정 및 달력상 불가능한 날짜 감지) → [{ key, md, raw, from, to, invalid }]
+// 글 속 연월일 날짜(기간의 끝 날짜·2자리 연도·전각 숫자 포함, 연도 경계 보정 및 달력상 불가능한 날짜 감지) → [{ key, md, raw, from, to, invalid }]
 function findDates(text) {
+  const srcText = normalizeHorizSpace(text).replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
   const out = [];
   const covered = [];
   const pushDate = (y, m, d, raw, from, allowInvalid) => {
@@ -133,15 +140,21 @@ function findDates(text) {
     }
     return false;
   };
-  const checkRangeEnd = (y, m, baseRaw, from, allowInvalid) => {
-    const tail = text.slice(from + baseRaw.length);
+  const checkRangeEnd = (y, m, startD, baseRaw, from, allowInvalid) => {
+    const tail = srcText.slice(from + baseRaw.length);
     const end = tail.match(DATE_RANGE_END_RE);
     if (!end) return from + baseRaw.length;
     // 공백 하이픈 뒤 단위 없는 번호 목록("2026. 9. 18. - 1) 안건")은 괄호 안 기간("(2026. 9. 18.~27)")과 구분해 제외
     if (end[7] !== undefined && /^[ \t]+-[ \t]+/.test(end[0]) && tail[end[0].length] === ')') {
-      const lineStart = text.lastIndexOf('\n', from) + 1;
-      const before = text.slice(lineStart, from);
+      const lineStart = srcText.lastIndexOf('\n', from) + 1;
+      const before = srcText.slice(lineStart, from);
       if (before.lastIndexOf('(') <= before.lastIndexOf(')')) return from + baseRaw.length;
+    }
+    // 공백 하이픈 뒤 점 번호 목록("2026. 9. 18. - 1. 주간업무회의")은 날짜 기간에서 제외
+    if (end[6] !== undefined && /^[ \t]+-[ \t]+/.test(end[0]) && end[0].trimEnd().endsWith('.')) {
+      const candD = Number(end[6]);
+      const afterEnd = tail.slice(end[0].length);
+      if (candD < startD || (candD === 1 && /^[ \t]+[가-힣A-Za-z]/.test(afterEnd))) return from + baseRaw.length;
     }
     const endM = Number(end[1] ?? m);
     const endD = Number(end[2] ?? end[3] ?? end[5] ?? end[6] ?? end[7]);
@@ -149,12 +162,12 @@ function findDates(text) {
     pushDate(endY, endM, endD, baseRaw + end[0], from, allowInvalid);
     return from + baseRaw.length + end[0].length;
   };
-  for (const hit of text.matchAll(DATE_RE)) {
-    const prevCh = text[hit.index - 1];
-    if (hit[6] && (prevCh === '/' || (prevCh === '-' && !PREV_DATE_TAIL_RE.test(text.slice(0, hit.index - 1))))) continue;
+  for (const hit of srcText.matchAll(DATE_RE)) {
+    const prevCh = srcText[hit.index - 1];
+    if (hit[6] && (prevCh === '/' || (prevCh === '-' && !PREV_DATE_TAIL_RE.test(srcText.slice(0, hit.index - 1))))) continue;
     const [y, m, d] = [hit[1], hit[2] ?? hit[4] ?? hit[7], hit[3] ?? hit[5] ?? hit[8]].map(Number);
     pushDate(y, m, d, hit[0], hit.index, true);
-    const spanEnd = checkRangeEnd(y, m, hit[0], hit.index, true);
+    const spanEnd = checkRangeEnd(y, m, d, hit[0], hit.index, true);
     covered.push([hit.index, spanEnd]);
   }
   const addShort = (from, raw, hasQuote, yyStr, mStr, dStr) => {
@@ -166,50 +179,57 @@ function findDates(text) {
     const d = Number(dStr);
     const allowInvalid = hasQuote || (m >= 1 && m <= 12 && d >= 1 && d <= 31);
     const ok = pushDate(y, m, d, raw, from, allowInvalid);
-    const spanEnd = ok ? checkRangeEnd(y, m, raw, from, true) : to;
+    const spanEnd = ok ? checkRangeEnd(y, m, d, raw, from, true) : to;
     covered.push([from, spanEnd]);
   };
-  for (const hit of text.matchAll(SHORT_DATE_DOT_RE)) {
+  for (const hit of srcText.matchAll(SHORT_DATE_DOT_RE)) {
     const hasQuote = Boolean(hit[1]);
     const hasTrailingDot = Boolean(hit[5]);
     if (!hasTrailingDot) {
-      if (VERSION_PREFIX_RE.test(text.slice(Math.max(0, hit.index - 16), hit.index))) continue;
-      if (!hasQuote && !/\.[ \t]+/.test(hit[0]) && !(hit[3].length === 2 && hit[4].length === 2)) continue;
+      if (VERSION_PREFIX_RE.test(srcText.slice(Math.max(0, hit.index - 16), hit.index))) continue;
+      const tailAfter = srcText.slice(hit.index + hit[0].length);
+      if (!hasQuote && !/\.[ \t]+/.test(hit[0]) && !(hit[3].length === 2 && hit[4].length === 2) && !SHORT_DATE_PARTICLE_RE.test(tailAfter)) continue;
     }
     addShort(hit.index, hit[0], hasQuote, hit[2], hit[3], hit[4]);
   }
-  for (const hit of text.matchAll(SHORT_DATE_KO_RE)) {
+  for (const hit of srcText.matchAll(SHORT_DATE_KO_RE)) {
     addShort(hit.index, hit[0], Boolean(hit[1]), hit[2], hit[3], hit[4]);
   }
-  for (const hit of text.matchAll(SHORT_DATE_SEP_RE)) {
+  for (const hit of srcText.matchAll(SHORT_DATE_SEP_RE)) {
+    const prevCh = srcText[hit.index - 1];
+    if (prevCh === '/' || (prevCh === '-' && !PREV_DATE_TAIL_RE.test(srcText.slice(0, hit.index - 1)))) continue;
     addShort(hit.index, hit[0], Boolean(hit[1]), hit[2], hit[4], hit[5]);
   }
   out.sort((a, b) => a.from - b.from);
   return out;
 }
 
-// 작은따옴표·겹낫표 발언 인용 추출: 인용부호 뒤 조사와 후속 절 문맥을 분리 판정한다
+// 작은따옴표·겹낫표·홑낫표 발언 인용 추출: 약식 연도('26.) 아포스트로피를 가리고 인용부호 뒤 조사·절 문맥을 판정한다
 function extractSpeechSingleQuotes(line) {
   const out = [];
-  for (const m of line.matchAll(SINGLE_QUOTE_SPAN_RE)) {
-    const inner = m[1] ?? m[2];
+  const masked = line.replace(APOSTROPHE_RE, ' ');
+  for (const m of masked.matchAll(SINGLE_QUOTE_SPAN_RE)) {
+    const inner = m[1] ?? m[2] ?? m[3] ?? m[4];
+    if (m[4] !== undefined && DOC_LAW_NAME_RE.test(inner.trim())) continue;
     const end = m.index + m[0].length;
-    const after = line.slice(end, end + 34).split(/[.?!。\n]/)[0];
-    const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|(?:며|면서)(?=[ \t,.]|$)|고(?=[ \t])|는(?=[ \t]))/);
+    const after = masked.slice(end, end + 34).split(/[.?!。\n]/)[0];
+    const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|이?라(?=[ \t])|(?:며|면서)(?=[ \t,.]|$)|하고(?=[ \t])|고(?=[ \t])|는(?=[ \t]))/);
     if (!p) continue;
     const particle = p[1];
     const rest = after.slice(p[0].length);
+    let ok = false;
     if (/^이?라(?:며|면서)$|^(?:며|면서)$/.test(particle)) {
-      out.push(inner);
+      ok = true;
     } else if (/^이?라고$/.test(particle)) {
-      if (!NON_SPEECH_PRED_RE.test(rest)) out.push(inner);
+      ok = !NON_SPEECH_PRED_RE.test(rest);
     } else if (/^이?라는$/.test(particle)) {
-      if (!NON_SPEECH_NOUN_RE.test(rest)) out.push(inner);
-    } else if (particle === '고') {
-      if (!NON_SPEECH_PRED_RE.test(rest) && SPEECH_VERB_RE.test(rest)) out.push(inner);
+      ok = !NON_SPEECH_NOUN_RE.test(rest);
+    } else if (/^(?:이?라|하고|고)$/.test(particle)) {
+      ok = !NON_SPEECH_PRED_RE.test(rest) && SPEECH_VERB_RE.test(rest);
     } else if (particle === '는') {
-      if (SPEECH_NOUN_RE.test(rest)) out.push(inner);
+      ok = SPEECH_NOUN_RE.test(rest);
     }
+    if (ok) out.push({ inner, start: m.index, end });
   }
   return out;
 }
@@ -247,7 +267,24 @@ function hasSegment(text, seg) {
 const label = (prefix, num) => `[${prefix ? `${prefix}-` : ''}S${String(num).padStart(3, '0')}]`;
 const prefixName = (prefix) => prefix || '접두어 없음';
 const unwrapCode = (line) => line.replace(/`([^`\n]*)`/g, '$1');
-const withoutQuotes = (line) => line.replace(QUOTE_RE, ' ');
+function stripEmphasisForAssert(line) {
+  return line
+    .replace(/(\*\*|__|~~)/g, '')
+    .replace(/\*/g, '')
+    .replace(/(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, '');
+}
+function withoutAllQuotes(line) {
+  const noDbl = line.replace(QUOTE_RE, (m) => ' '.repeat(m.length));
+  const spans = extractSpeechSingleQuotes(noDbl);
+  if (!spans.length) return noDbl;
+  let out = '';
+  let pos = 0;
+  for (const sp of spans) {
+    if (sp.start >= pos) out += `${noDbl.slice(pos, sp.start)} `;
+    pos = Math.max(pos, sp.end);
+  }
+  return out + noDbl.slice(pos);
+}
 const cleanFixedLine = (line) => line.replace(/[*`]/g, '').replace(/^[ \t]*(?:(?:[-+][ \t]+)|(?:>[ \t]*))*/, '').trim();
 function isBoldLabel(body) {
   const m = body.match(BOLD_LABEL_RE);
@@ -262,7 +299,7 @@ export function loadSources(files) {
   const dates = new Set();
   const monthDays = new Set();
   for (const file of files) {
-    const text = stripZeroWidth(readUtf8(file, '원문 색인본'));
+    const text = normalizeHorizSpace(stripZeroWidth(readUtf8(file, '원문 색인본')));
     const entries = readIndexedLines(text);
     if (!entries.length) {
       throw new UsageError(`"${file}" 은(는) 색인본이 아닙니다. index_sentences.mjs index 로 색인한 파일을 --src 로 지정하세요.`);
@@ -301,7 +338,7 @@ export function loadSources(files) {
 }
 
 export function loadRegulations(files) {
-  return files.map((file) => norm(stripZeroWidth(readUtf8(file, '규정 파일'))));
+  return files.map((file) => norm(normalizeHorizSpace(stripZeroWidth(readUtf8(file, '규정 파일')))));
 }
 
 function quoteSegments(quote) {
@@ -330,47 +367,57 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
   const actions = [];
   let improvement = false;
   let pendingImprovementHead = false;
+  let impHeadLevel = 0;
   let fencedCite = false;
 
   lines.forEach((raw, idx) => {
     const at = `${idx + 1}번째 줄`;
     ZERO_WIDTH_RE.lastIndex = 0;
     if (ZERO_WIDTH_RE.test(raw)) {
-      issues.push(`${at}: 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있음`);
+      issues.push(`${at}: 보이지 않는 제어문자(제로폭·양방향 문자·제어문자 등)가 들어 있음`);
     }
     const cleanRaw = stripZeroWidth(raw);
+    const normRaw = normalizeHorizSpace(cleanRaw);
     if (kinds[idx] === 'front'
       && !citationTokens(unwrapCode(cleanRaw)).length
-      && !HEADING_RE.test(cleanRaw)
-      && !VERDICT_LINE_RE.test(cleanFixedLine(cleanRaw))
-      && !ACTION_LINE_RE.test(cleanFixedLine(cleanRaw))) return;
-    if (kinds[idx] === 'fence' && FENCE_DELIM_RE.test(cleanRaw)) return;
-    const heading = cleanRaw.match(HEADING_RE);
+      && !HEADING_RE.test(normRaw)
+      && !VERDICT_LINE_RE.test(cleanFixedLine(normRaw))
+      && !ACTION_LINE_RE.test(cleanFixedLine(normRaw))) return;
+    if (kinds[idx] === 'fence' && FENCE_DELIM_RE.test(normRaw)) return;
+    const heading = normRaw.match(HEADING_RE);
+    const isHeading = Boolean(heading);
     if (heading) {
-      const hasIssue = heading[2].match(/\[(I\d+)\]/);
-      const isMajor = heading[1].length <= 2 || (heading[1].length === 3 && MAJOR_SECTION_RE.test(heading[2].trim()));
+      const hLevel = heading[1].length;
+      const headTitle = heading[2].trim().replace(/^(?:\*\*|__|[*_])+|(?:\*\*|__|[*_])+$/g, '').trim();
+      const hasIssue = headTitle.match(/\[(I\d+)\]/);
+      const isMajor = hLevel <= 2 || (hLevel === 3 && MAJOR_SECTION_RE.test(headTitle));
       if (isMajor && !hasIssue) {
-        section = heading[2];
+        section = headTitle;
         issueId = '';
         pendingImprovementHead = false;
-      } else {
+        impHeadLevel = 0;
+      } else if (impHeadLevel && hLevel <= impHeadLevel) {
+        pendingImprovementHead = false;
+        impHeadLevel = 0;
+      } else if (!impHeadLevel) {
         pendingImprovementHead = false;
       }
       if (hasIssue) issueId = hasIssue[1];
-      if (/조치/.test(section) && heading[2].includes('제도개선') && !isNegatedImprovement(heading[2])) {
+      if (/조치/.test(section) && headTitle.includes('제도개선') && !isNegatedImprovement(headTitle)) {
         pendingImprovementHead = true;
+        impHeadLevel = hLevel;
       }
-      return;
     }
-    const textLine = unwrapCode(cleanRaw);
-    const unsure = UNSURE_RE.test(cleanRaw);
-    const unsureDate = UNSURE_DATE_RE.test(cleanRaw);
+    const rawTextLine = unwrapCode(cleanRaw);
+    const textLine = unwrapCode(normRaw);
+    const unsure = UNSURE_RE.test(normRaw);
+    const unsureDate = UNSURE_DATE_RE.test(normRaw);
 
-    // 1. 근거 번호 실존(인라인 백틱으로 감싼 위조 번호·비표준 유사 표기 포함)
+    // 1. 근거 번호 실존(인라인 백틱으로 감싼 위조 번호·비표준 유사 표기 포함, 제목 줄도 점검)
     const cited = [];
-    const tokens = citationTokens(textLine);
+    const tokens = citationTokens(rawTextLine);
     if (kinds[idx] === 'fence' && tokens.length) fencedCite = true;
-    for (const badTok of findLookalikeMarkers(textLine)) {
+    for (const badTok of findLookalikeMarkers(rawTextLine)) {
       issues.push(`${at}: ${badTok} 근거 번호와 비슷한 비표준 표기(전각 괄호·기호·띄어쓰기 등) — 표준 근거 번호([S001], [신고-S001])로 고치세요`);
     }
     for (const { token } of tokens) {
@@ -391,10 +438,11 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
       }
     }
 
-    // 2. 인용문: 근거 번호가 있으면 그 줄들에서, 없으면 원문 전체에서 찾는다(--reg 가 있으면 규정 원문도 허용)
+    // 2. 인용문: 근거 번호가 있으면 그 줄들에서, 없으면 원문 전체에서 찾는다(--reg 보강은 근거 번호가 없거나 조문 표기가 있을 때만 허용)
     const lineForQuotes = textLine.replace(ALIAS_QUOTE_RE, ' ');
     const pool = cited.length ? cited : allTexts;
     const hasRegHint = !regTexts.length && REG_CITE_HINT_RE.test(textLine);
+    const allowRegFallback = !cited.length || REG_CITE_HINT_RE.test(textLine);
     const checkQuote = (rawInner) => {
       const textQ = norm(rawInner);
       if (BOILERPLATE_QUOTES.has(textQ)) return;
@@ -404,14 +452,14 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
         return;
       }
       quoteCount += 1;
-      const missing = segs.filter((seg) => !pool.some((t) => hasSegment(t, seg)) && !regTexts.some((t) => hasSegment(t, seg)));
+      const missing = segs.filter((seg) => !pool.some((t) => hasSegment(t, seg)) && !(allowRegFallback && regTexts.some((t) => hasSegment(t, seg))));
       if (missing.length) {
         const hint = hasRegHint ? ' (규정 원문 인용이면 --reg <규정.md>를 함께 지정하세요)' : '';
         issues.push(`${at}: 인용 "${textQ}" ${cited.length ? '이(가) 근거 번호 원문에 없음' : '이(가) 어느 원문에도 없음'}${hint}`);
       }
     };
-    for (const q of lineForQuotes.matchAll(QUOTE_RE)) checkQuote(q[1]);
-    for (const sq of extractSpeechSingleQuotes(lineForQuotes.replace(QUOTE_RE, ' '))) checkQuote(sq);
+    for (const q of lineForQuotes.matchAll(QUOTE_RE)) checkQuote(q[1] ?? q[2]);
+    for (const sq of extractSpeechSingleQuotes(lineForQuotes.replace(QUOTE_RE, ' '))) checkQuote(sq.inner);
 
     // 3. 날짜: [확인 필요]·[보강 확인 필요]를 붙인 줄은 건너뜀([적용 조항 확인 필요]는 날짜 검사를 유지)
     if (!unsureDate) {
@@ -425,22 +473,24 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
     }
 
     // 4. Ⅲ 확인된 사실: 본문 문장·굵은 문장·표 데이터 행마다 근거 번호(또는 확인 필요 표시)
-    const body = cleanRaw.trim();
+    const body = normRaw.trim();
     const isTableSep = body.startsWith('|') && TABLE_SEP_RE.test(body);
-    const isTableHeader = body.startsWith('|') && !isTableSep && TABLE_SEP_RE.test(stripZeroWidth(lines[idx + 1] || '').trim());
-    const isFactLine = body && !isTableSep && !isTableHeader && !isBoldLabel(body) && !THEMATIC_BREAK_RE.test(body);
+    const isTableHeader = body.startsWith('|') && !isTableSep && TABLE_SEP_RE.test(normalizeHorizSpace(stripZeroWidth(lines[idx + 1] || '')).trim());
+    const isFactLine = !isHeading && body && !isTableSep && !isTableHeader && !isBoldLabel(body) && !THEMATIC_BREAK_RE.test(body);
     if (/확인된 사실/.test(section) && isFactLine && !tokens.length && !unsure) {
       issues.push(`${at}: 확인된 사실인데 근거 번호가 없음`);
     }
 
-    // 5. 판단 전 구간의 단정 표현(인용문 안은 제외, 백틱 감싼 표현 포함)
+    // 5. 판단 전 구간의 단정 표현(큰·작은따옴표 발언 인용문 안은 제외, 굵게·기울임·백틱 우회 차단)
     if (/사건 개요|대조표|확인된 사실/.test(section)) {
-      const hit = withoutQuotes(textLine).match(ASSERT_RE);
+      const hit = withoutAllQuotes(stripEmphasisForAssert(textLine)).match(ASSERT_RE);
       if (hit) issues.push(`${at}: 판단 전 구간에 단정 표현 "${hit[0]}"`);
     }
 
+    if (isHeading) return;
+
     // 6. 고정 줄: 최종 판정 · 조치 방향 · 불일치 표시 · 제도개선 권고
-    const fixed = cleanFixedLine(cleanRaw);
+    const fixed = cleanFixedLine(normRaw);
     const verdict = fixed.match(VERDICT_LINE_RE);
     if (verdict) {
       if (/사건 개요|대조표|확인된 사실/.test(section)) {
@@ -452,12 +502,12 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
         orphanVerdicts.push(idx + 1);
       }
     }
-    if (issueId && !/사건 개요|대조표|확인된 사실/.test(section) && cleanRaw.includes(MISMATCH_TAG)) {
+    if (issueId && !/사건 개요|대조표|확인된 사실/.test(section) && normRaw.includes(MISMATCH_TAG)) {
       held.add(issueId);
     }
     const action = fixed.match(ACTION_LINE_RE);
     if (action) {
-      if (/사건 개요|대조표|확인된 사실/.test(section)) {
+      if (!/조치/.test(section)) {
         issues.push(`${at}: 「조치 방향」 줄은 Ⅴ. 조치사항 아래에 쓰세요`);
       } else {
         actions.push({ value: action[1], line: idx + 1 });
@@ -466,17 +516,22 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
     if (/조치/.test(section)) {
       const isImpLabel = isBoldLabel(body) || BARE_IMP_LABEL_RE.test(body);
       if (pendingImprovementHead && body && !THEMATIC_BREAK_RE.test(body)) {
-        if (isImpLabel) {
-          pendingImprovementHead = body.includes('제도개선');
+        if (isNegatedImprovement(body, true)) {
+          improvement = false;
+          pendingImprovementHead = false;
+          impHeadLevel = 0;
+        } else if (isImpLabel) {
+          if (!impHeadLevel) pendingImprovementHead = body.includes('제도개선');
         } else if (!ACTION_LINE_RE.test(fixed)) {
-          improvement = !isNegatedImprovement(body, true);
+          improvement = true;
           pendingImprovementHead = false;
         }
       }
-      if (cleanRaw.includes('제도개선')) {
-        if (isNegatedImprovement(cleanRaw, false)) {
+      if (normRaw.includes('제도개선')) {
+        if (isNegatedImprovement(normRaw, false)) {
           improvement = false;
           pendingImprovementHead = false;
+          impHeadLevel = 0;
         } else if (isImpLabel) {
           pendingImprovementHead = true;
         } else {
@@ -588,12 +643,21 @@ function loadDecisions(file) {
   }
   const mainVerdicts = issueEntries.filter((d) => d.처리 === '본안').map((d) => d.결론);
   const hasAdmitted = mainVerdicts.some((v) => v === '인정' || v === '일부 인정');
+  const hasUnfounded = mainVerdicts.includes('불인정');
+  const hasDeferred = mainVerdicts.includes('판단유보');
+  const allAdmitted = mainVerdicts.length > 0 && mainVerdicts.every((v) => v === '인정');
   const hasAllowableBasis = hasAdmitted || mainVerdicts.includes(VERDICTS[0]);
   if (DISCIPLINE_ACTIONS.includes(dec.전체_조치) && !hasAllowableBasis) {
     throw new UsageError(`"${file}" 에 모순된 결정이 있습니다(인정·일부 인정된 본안 쟁점이 없는데 전체_조치가 "${dec.전체_조치}"). gate.mjs 로 먼저 검사하세요.`);
   }
   if (dec.전체_조치 === '기각(종결)' && hasAdmitted) {
     throw new UsageError(`"${file}" 에 모순된 결정이 있습니다(인정·일부 인정된 본안 쟁점이 있는데 전체_조치가 "기각(종결)"). gate.mjs 로 먼저 검사하세요.`);
+  }
+  if (dec.전체_조치 === '일부 요구 · 일부 기각' && allAdmitted) {
+    throw new UsageError(`"${file}" 에 모순된 결정이 있습니다(본안 쟁점이 모두 "인정"인데 전체_조치가 "일부 요구 · 일부 기각"). gate.mjs 로 먼저 검사하세요.`);
+  }
+  if (dec.전체_조치 === '기각(종결)' && !hasAdmitted && !hasUnfounded && hasDeferred) {
+    throw new UsageError(`"${file}" 에 모순된 결정이 있습니다(본안 쟁점에 불인정 없이 판단유보만 있는데 전체_조치가 "기각(종결)"). gate.mjs 로 먼저 검사하세요.`);
   }
   return dec;
 }

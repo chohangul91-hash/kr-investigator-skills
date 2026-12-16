@@ -7,23 +7,29 @@ import tty from 'node:tty';
 import { fileURLToPath } from 'node:url';
 
 // 잘못·부당함 등 결론을 전제하는 표현은 인정·부인 병기 여부와 무관하게 원문에서 먼저 차단한다
-const PREMISE_LEADING_RE = /(잘못(?:을)?\s*인정|잘못(?:했|한\s*것)|부당하(?:게|지\s*않)|심각한\s*문제|당연히|명백히|부적절하지\s*않|갑질|가해\s*행위|비위\s*(?:행위|사실))/;
+const PREMISE_LEADING_RE = /(잘못(?:을)?\s*인정|잘못(?:했|한\s*것)|부당하(?:게|지\s*않)|심각한\s*문제|당연히|명백히|부적절하지\s*않|갑질|가해(?:자|\s*행위)|비위\s*(?:행위|사실)|일삼(?:은|았|으셨|고|는)|저지른|저질렀)/;
 // 종결 어미 기반 유도 표현은 중립적 인정·부인 병기 구간을 제외한 뒤 검사한다
-const ENDING_LEADING_RE = /(인정하(?:시|십니)?(?:죠|지요|나요|잖아요)|(?:맞|않|아니)(?:죠|지요|잖아요)|(?:셨|었|았|했|였)잖아요|한\s*것이\s*맞(?:습니까|나요|죠)|지\s*않(?:았|으셨)(?:습니까|나요|죠)|아니(?:었)?습니까|아닙니까|아닌가요)/;
+const ENDING_LEADING_RE = /(인정하(?:시|십니)?(?:죠|지요|나요|잖아요)|(?:맞|않|아니)(?:죠|지요|잖아요)|(?:셨|었|았|했|였)잖아요|(?:한|하신|던진|보낸|말한)\s*(?:것이|것|거)\s*맞(?:습니까|나요|죠)|지\s*않(?:았|으셨)(?:습니까|나요|죠)|아니(?:었)?습니까|아닙니까|아닌가요)/;
 // 부인할 길을 함께 묻지 않은 「인정합니까?」, 부인·거짓말을 이미 정해 놓고 묻는 말, 사실이 아니라 생각을 묻는 말
 const ADMIT_ONLY_RE = /인정(?:합니까|하십니까|하세요|하시겠습니까)/;
 const PRESSING_RE = /(?:왜|계속(?:해서)?)\s*(?:그렇게\s*)?부인(?:만\s*)?(?:합니까|하(?:십니까|시나요|나요|세요|는|시는))|거짓말을?\s*(?:한|하신|하는|하시는)\s*(?:것(?!이?라)|이유|까닭|경위)/;
 const OPINION_RE = /어떻게\s*생각(?:합니까|하(?:십니까|시나요|나요|세요|시는지|는지))/;
 // 발언 인용부호(큰따옴표·작은따옴표·겹낫표) 단일 정의: 마스킹·출처·1문장 전제·2문장 전제가 같은 집합을 본다
 const ANY_QUOTE_PAT = String.raw`(?:["“][^"”\n]{2,}["”]|['‘][^'’\n]{2,}['’]|『[^『』\n]{2,}』)`;
-// 인용한 말을 실제로 했다고 정해 놓고 이유를 묻는 질문: 「"나가라"라고 말하게 된 이유는?」. 들은 말·진술 내용·본인 요청 경위는 제외
-const QUOTE_PREMISE_RE = new RegExp(
-  `${ANY_QUOTE_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』]){0,20}?(?:하게\\s*된|한|했던|하신|하셨던)\\s*(?:특별한\\s*|구체적인\\s*)?(?:이유|경위|까닭|목적|의도)`
-);
-// 두 문장으로 나뉘었으나 일방 진술·신고서만으로 발언·지시·메시지를 전제해 이유를 추궁하는 질문
 const PREMISE_ACT_NOUN = String.raw`(?:말(?:씀)?|발언|표현|행동|행위|태도|지시|요구|연락|메시지|문자)`;
-const PREMISE_WHY_VERB = String.raw`(?:했|하였|하셨|하십|보냈|보내셨|보내|전송|적었|적으셨|말했|말씀하|지시했|지시하)`;
-const PREMISE_REASON_VERB = String.raw`(?:하게\s*된|한|했던|하신|하셨던|보내게\s*된|보낸|보내신|적은|적으신)`;
+const PREMISE_WHY_VERB = String.raw`(?:했|하였|하셨|하십|보냈|보내셨|보내|전송|적었|적으셨|말했|말하였|말씀하|지시했|지시하|소리쳤|소리치|외쳤|외치|지른|질렀)`;
+const PREMISE_REASON_VERB = String.raw`(?:하게\s*된|한|했던|하신|하셨던|보내게\s*된|보낸|보내신|적은|적으신|소리친|외친|지른)`;
+// 인용한 말을 실제로 했다고 정해 놓고 이유를 묻는 질문: 「"나가라"라고 말하게 된 이유는?」·「왜 "나가라"라고 말하였습니까?」. 들은 말·진술 내용·본인 요청 경위는 제외
+const QUOTE_PREMISE_RE = new RegExp(
+  `${ANY_QUOTE_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』]){0,20}?${PREMISE_REASON_VERB}\\s*(?:특별한\\s*|구체적인\\s*)?(?:이유|경위|까닭|목적|의도)`
+);
+const QUOTE_WHY_PREMISE_RE = new RegExp(
+  `(?:왜\\s*[^.?？!\\n]{0,40}${ANY_QUOTE_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』]){0,20}?${PREMISE_WHY_VERB}`
+  + `|${ANY_QUOTE_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』]){0,20}?왜\\s*[^.?？!\\n]{0,20}?${PREMISE_WHY_VERB})`
+);
+// 인용부호 없이도 혐의 행위(폭언·고성·심부름·투척)를 사실로 전제한 채 「왜 …했습니까?」로 추궁하는 질문
+const UNQUOTED_PREMISE_WHY_RE = /왜\s*(?:[^.?？!\n]{0,40}?)(?:소리쳤|고성을\s*질렀|폭언(?:을|을\s*일삼)?\s*(?:했|하였|하셨)|욕설을\s*(?:했|하였|하셨)|사적\s*(?:심부름|업무)을\s*(?:시켰|지시)|심부름을\s*(?:시켰|지시)|집어\s*던졌|내던졌|(?:[을를]\s*)던졌)/;
+// 두 문장으로 나뉘었으나 일방 진술·신고서만으로 발언·지시·메시지를 전제해 이유를 추궁하는 질문
 const TWO_SENT_PREMISE_RE = new RegExp(
   `(?:신고서|진술서|참고인|진술)[^.?？!\\n]{0,60}${ANY_QUOTE_PAT}[^.?？!\\n]{0,60}[.?？!]\\s*`
   + `(?:왜\\s*(?:그런|그러한|해당|그)\\s*${PREMISE_ACT_NOUN}[을를]?\\s*${PREMISE_WHY_VERB}`
@@ -31,7 +37,8 @@ const TWO_SENT_PREMISE_RE = new RegExp(
 );
 const KO_DATE_DOT_RE = /(?<!\d)(\d{1,4})\.[ \t]*(\d{1,2})\.(?:[ \t]*(\d{1,2})\.)?/g;
 // 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) (갑​질 우회 차단)
-const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const ZERO_WIDTH_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const UNICODE_HSPACE_RE = /[\p{Zs}]/gu;
 // 의문사가 없는 예·아니요 질문을 「~죠?」「~지요?」「~아니에요?」로 맺으면 확인을 구하는 유도로 본다
 // (「참석하셨는지요?」「괜찮으신지요?」 같은 간접 의문은 제외)
 const TAG_ENDING_RE = /[가-힣]{0,2}(?:죠|(?<![는은인던신])지요|잖아요|아니에요|아녜요|아니야|아닌가요)(?=\s*(?:[?？.!]|$))/;
@@ -54,12 +61,74 @@ const NEUTRAL_ADMIT_DENY_SPAN_RE = new RegExp(
   'g'
 );
 const EMOTION_RE = /(기분이\s*어땠|심정이\s*어땠|생생하게\s*묘사|표정이\s*얼마나|얼마나\s*화|마음이\s*어땠|느낌을\s*자세히|(?:기분|심정|감정|느낌|마음)\s*(?:은|는|이|가)?\s*(?:어떠|어땠|어떻)|얼마나\s*(?:무서|두려|힘들|괴로|억울|불쾌|수치))/;
-const DOUBLE_QUOTE_RE = /["“][^"”]{2,}["”]/;
+const DOUBLE_QUOTE_SPAN_RE = /"([^"\n]{2,})"|“([^“”\n]{2,})”/g;
 // 약식 연도('26. 9. 18. / ‘26. 9. 18.)와 영문 축약(don't)의 아포스트로피는 작은따옴표 짝짓기에서 제외한다
 const APOSTROPHE_RE = /(?<![A-Za-z0-9가-힣])['‘’](?=\d{2}[ \t]*[.년/-])|(?<=[A-Za-z])['‘’](?=[A-Za-z])/g;
-// 작은따옴표·겹낫표 인용 발언('당장 나가라'라고 했습니까? / '…'며 / 『…』라고)은 조직명('운영지원팀')과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
-const SINGLE_SPEECH_QUOTE_RE = /(?:['‘][^'’\n]{2,}['’]|『[^『』\n]{2,}』)\s*(?:이?라(?:고|며|면서|는)|(?:며|면서)(?=[ \t,.]|$)|고\s*(?:말|발언|소리|폭언|지시|외치|외쳤|욕|협박|주장|보냈|보낸|적었|적은|비난|모욕|했|하였)|는\s*(?:말|발언|소리|폭언|지시|표현|문구|내용|메시지|문자))/;
-const ALL_QUOTES_RE = /["“][^"”]*["”]|['‘][^'’]*['’]|『[^『』]*』/g;
+// 작은따옴표·겹낫표·홑낫표 인용 발언은 조직명('운영지원팀')·법령명(「근로기준법」)과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
+const SINGLE_QUOTE_SPAN_RE = /'([^'\n]{2,})'|‘([^‘’\n]{2,})’|『([^『』\n]{2,})』|「([^「」\n]{2,})」/g;
+const DOC_LAW_NAME_RE = /(?:규정|규칙|법률?|시행령|시행규칙|조례|지침|내규|세칙|요강|준칙|강령|예규|훈령|고시|매뉴얼|지침서|보고서|계획서|신고서|진술서|확인서|조서|소명서|의견서|경위서|결과서|통지서|요구서|요청서|결정서|처분서|계약서|협약서|각서|서약서|공문|회의록|녹취록|대조표|편람|안내서|기준)$/;
+const NON_SPEECH_PRED_RE = /^[ \t]*(?:판단|규정|정의|분류|평가|해석|볼[ \t]*수|보[았인]|본다|여[겨기]|불[리려]|칭[하해]|명명|일컫|간주|인식|지칭)/;
+const NON_SPEECH_NOUN_RE = /^[ \t]*(?:쟁점|요건|개념|유형|사유|항목|제목|명칭|기준|원칙|행위|용어|표현은|분류|범주|정의|규정|조항|혐의|의혹|문제|사안|사건|단어)/;
+const SPEECH_VERB_RE = /(?:말|발언|소리|고성|폭언|지시|외치|외쳤|욕(?:했|한|하|설)|따졌|따진|따지|다그쳤|다그친|윽박질렀|윽박지른|꾸짖었|꾸짖은|답변|답했|진술|주장|적시|전했|전한|물었|물은|요구|언급|표현|보냈|보낸|적었|적은|협박|비난|모욕|질책|호통|통보|기재|적혀|적힌|반박|해명|부인|인정|확인|들었|들은|질렀|지른|문자|메시지|연락|했|하였|함|한다(?=[ \t,.]|$))/;
+const SPEECH_NOUN_RE = /^[ \t]*(?:말|발언|소리|고성|폭언|지시|요구|연락|메시지|문자|표현|문구|내용|진술|답변|주장|취지|협박|언급|통보)/;
+const SEPARATE_CLAUSE_RE = /(?:[.?!。]\s*|\n|(?:^|[\s,])(?:또|또한|별도로|그\s*밖에도|추가로|한편|이어서|그리고\s*(?:다른|별도|이후)))/;
+const ALL_QUOTES_RE = /"[^"\n]*"|“[^“”\n]*”|'[^'\n]*'|‘[^‘’\n]*’|『[^『』\n]*』/g;
+
+function findSpeechQuoteSpans(text) {
+  const spans = [];
+  const maskedDbl = text.replace(DOUBLE_QUOTE_SPAN_RE, (m, g1, g2, offset) => {
+    spans.push({ inner: g1 ?? g2, start: offset, end: offset + m.length });
+    return ' '.repeat(m.length);
+  });
+  for (const m of maskedDbl.matchAll(SINGLE_QUOTE_SPAN_RE)) {
+    const inner = m[1] ?? m[2] ?? m[3] ?? m[4];
+    if (m[4] !== undefined && DOC_LAW_NAME_RE.test(inner.trim())) continue;
+    const end = m.index + m[0].length;
+    const after = maskedDbl.slice(end, end + 34).split(/[.?!。\n]/)[0];
+    const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|이?라(?=[ \t])|(?:며|면서)(?=[ \t,.]|$)|하고(?=[ \t])|고(?=[ \t])|는(?=[ \t]))/);
+    if (!p) continue;
+    const particle = p[1];
+    const rest = after.slice(p[0].length);
+    let ok = false;
+    if (/^이?라(?:며|면서)$|^(?:며|면서)$/.test(particle)) {
+      ok = true;
+    } else if (/^이?라고$/.test(particle)) {
+      ok = !NON_SPEECH_PRED_RE.test(rest);
+    } else if (/^이?라는$/.test(particle)) {
+      ok = !NON_SPEECH_NOUN_RE.test(rest);
+    } else if (/^(?:이?라|하고|고)$/.test(particle)) {
+      ok = !NON_SPEECH_PRED_RE.test(rest) && SPEECH_VERB_RE.test(rest);
+    } else if (particle === '는') {
+      ok = SPEECH_NOUN_RE.test(rest);
+    }
+    if (ok) spans.push({ inner, start: m.index, end });
+  }
+  spans.sort((a, b) => a.start - b.start);
+  return spans;
+}
+
+function hasMissingQuoteSource(qBodyNoApos, unquoted) {
+  const spans = findSpeechQuoteSpans(qBodyNoApos);
+  if (!spans.length) return false;
+  if (!SOURCE_RE.test(unquoted)) return true;
+  if (spans.length < 2) return false;
+  for (let i = 1; i < spans.length; i += 1) {
+    const prev = spans[i - 1];
+    const cur = spans[i];
+    const betweenRaw = qBodyNoApos.slice(prev.end, cur.start);
+    const betweenNoDate = betweenRaw.replace(KO_DATE_DOT_RE, '$1/$2/$3');
+    if (!SEPARATE_CLAUSE_RE.test(betweenNoDate)) continue;
+    if (spans.slice(0, i).some((s) => s.inner.trim() === cur.inner.trim())) continue;
+    const sepMatches = [...betweenNoDate.matchAll(new RegExp(SEPARATE_CLAUSE_RE.source, 'g'))];
+    const lastSep = sepMatches[sepMatches.length - 1];
+    const afterClauseStart = prev.end + (lastSep ? lastSep.index + lastSep[0].length : 0);
+    const nextStop = qBodyNoApos.slice(cur.end).replace(KO_DATE_DOT_RE, '$1/$2/$3').search(/[.?!。\n]/);
+    const clauseEnd = nextStop >= 0 ? cur.end + nextStop : qBodyNoApos.length;
+    const clauseUnquoted = qBodyNoApos.slice(afterClauseStart, clauseEnd).replace(ALL_QUOTES_RE, ' ');
+    if (!SOURCE_RE.test(clauseUnquoted)) return true;
+  }
+  return false;
+}
 // 출처 표현: 자료 이름만 있으면 출처로 보지 않는다("메신저로 보낸"은 수단이지 출처가 아님).
 // - 문서형 자료(신고서·녹취록·캡처 등): 「녹취록에」「신고서에는」「회의록에서는」「녹취록의 내용」처럼 자료 안의 내용을 가리키는 표현이면 출처
 // - 수단형 자료(메신저·문자 등): 「메신저에 "…"라고 보냈습니까」는 행위 수단일 수 있어 「~에 따르면」「~에는」 같은 표현이 있어야 출처
@@ -84,9 +153,9 @@ export function lintQA(text) {
   const issues = [];
   ZERO_WIDTH_RE.lastIndex = 0;
   if (ZERO_WIDTH_RE.test(rawClean)) {
-    issues.push('문서에 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다 — 복사·붙여넣기 혼입이나 점검 우회 여부를 확인하세요.');
+    issues.push('문서에 보이지 않는 제어문자(제로폭·양방향 문자·제어문자 등)가 들어 있습니다 — 복사·붙여넣기 혼입이나 점검 우회 여부를 확인하세요.');
   }
-  const clean = rawClean.replace(ZERO_WIDTH_RE, '');
+  const clean = rawClean.replace(ZERO_WIDTH_RE, '').replace(UNICODE_HSPACE_RE, ' ');
   const blocks = clean.split(Q_SPLIT_RE).filter(Boolean);
   let qCount = 0;
   const seenNums = new Set();
@@ -138,17 +207,21 @@ export function lintQA(text) {
       issues.push(`${label}: 유도·평가형 표현("${lead[0]}") — 결론을 전제하지 말고 사실·경위를 중립적으로 물으세요.`);
     }
     const qBodyForTwoSent = qBodyNoApos.replace(KO_DATE_DOT_RE, '$1/$2/$3');
-    const quotePremise = qBodyNoApos.match(QUOTE_PREMISE_RE) || (!OBJ_EVIDENCE_RE.test(unquoted) && qBodyForTwoSent.match(TWO_SENT_PREMISE_RE));
+    const quotePremise = qBodyNoApos.match(QUOTE_PREMISE_RE)
+      || (!OBJ_EVIDENCE_RE.test(unquoted) && (qBodyNoApos.match(QUOTE_WHY_PREMISE_RE) || qBodyForTwoSent.match(TWO_SENT_PREMISE_RE)));
+    const unquotedPremise = !quotePremise && !OBJ_EVIDENCE_RE.test(unquoted) && unquoted.match(UNQUOTED_PREMISE_WHY_RE);
     if (quotePremise) {
       issues.push(`${label}: 인용한 말을 했다고 전제한 질문. 그 말을 한 사실이 있는지 먼저 묻고, 이유·경위는 다음 문항으로 나누세요.`);
+    } else if (unquotedPremise) {
+      issues.push(`${label}: 혐의 행위를 사실로 전제한 질문("${unquotedPremise[0]}"). 행위 사실 여부를 먼저 묻고, 이유·경위는 다음 문항으로 나누세요.`);
     }
     // 3. 감정·묘사 강요 검사
     const emo = unquoted.match(EMOTION_RE);
     if (emo) {
       issues.push(`${label}: 주관적 감정·묘사 유도("${emo[0]}") — 객관적 행위·발언·후속 영향 위주로 고치세요.`);
     }
-    // 4. 인용 발언에 출처 누락 검사 (반드시 인용문 바깥에서 출처 확인)
-    if ((DOUBLE_QUOTE_RE.test(qBody) || SINGLE_SPEECH_QUOTE_RE.test(qBodyNoApos)) && !SOURCE_RE.test(unquoted)) {
+    // 4. 인용 발언에 출처 누락 검사 (반드시 인용문 바깥에서 출처 확인, 분리 절의 추가 인용도 개별 출처 점검)
+    if (hasMissingQuoteSource(qBodyNoApos, unquoted)) {
       issues.push(`${label}: 따옴표 인용 발언에 출처 자료명이 빠져 있음 — "신고서에 따르면", "녹취록에 따르면" 등 출처를 명시하세요.`);
     }
     // 5. 과도한 문항 길이 검사 (qa-rules.md 기준 180자)

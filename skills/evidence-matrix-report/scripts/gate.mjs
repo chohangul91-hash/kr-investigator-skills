@@ -18,10 +18,13 @@ const ISSUE_KEYS = ['처리', '결론', '논거'];
 const MATRIX_HEAD = ['핵심 사실(일시·행위)', '신고인·참고인 진술', '피신고인 진술', '객관적 증거 및 확인 여부'];
 
 const ISSUE_HEAD_RE = /^[ ]{0,3}#{2,6}[ \t]*쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[(I\d+)\][ \t]*(\S.*?)[ \t]*$/;
-const HEADING_RE = /^[ ]{0,3}#{1,6}(?:[ \t]|(?=쟁점[ \t]*\d|\[I\d+\]))/;
-const FENCE_RE = /^(`{3,}|~{3,})/;
+const HEADING_RE = /^[ ]{0,3}#{1,6}(?:[ \t]|(?=쟁점[ \t]*\d|신고|\[[IiＩｉ]\d+\]|\*\*))/;
+const ISSUE_SUSPECT_HEAD_RE = /쟁점[ \t]*\d+|\[[IiＩｉ]\d+\]/;
+const NON_HEADING_ISSUE_RE = /^[ ]{0,3}(?:(?:[-*+][ \t]+|\d+\.[ \t]+)?\*\*[^*\n]*\[[IiＩｉ]\d+\][^*\n]*\*\*[ \t]*$|(?:[-*+][ \t]+)?쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[[IiＩｉ]\d+\])/;
+const FENCE_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 // 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([I​2] 쟁점 숨김 우회 차단)
-const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const ZERO_WIDTH_RE = /[\p{Cf}\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const UNICODE_HSPACE_RE = /[\p{Zs}]/gu;
 const DISCIPLINE_ACTIONS = ['중징계 요구', '경징계 요구', '징계·시정 요구', '일부 요구 · 일부 기각'];
 
 const USAGE = [
@@ -66,11 +69,11 @@ export function parseMatrix(text) {
     if (ZERO_WIDTH_RE.test(rawLine)) {
       errors.push(`${idx + 1}번째 줄: 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다.`);
     }
-    const line = rawLine.replace(ZERO_WIDTH_RE, '');
+    const line = rawLine.replace(ZERO_WIDTH_RE, '').replace(UNICODE_HSPACE_RE, ' ');
     const trimmed = line.trim();
-    const fm = trimmed.match(FENCE_RE);
+    const fm = line.match(FENCE_RE);
     if (fm) {
-      const rest = trimmed.slice(fm[1].length);
+      const rest = fm[2].trimEnd();
       if (!inFence) {
         if (!(fm[1][0] === '`' && rest.includes('`'))) {
           inFence = true; fenceChar = fm[1][0]; fenceLen = fm[1].length; fenceStart = idx + 1;
@@ -83,14 +86,25 @@ export function parseMatrix(text) {
         return;
       }
     }
-    if (inFence || !HEADING_RE.test(line)) return;
+    if (inFence) {
+      if (ISSUE_HEAD_RE.test(line) || /^[ ]{0,3}#{1,6}[^\n]*\[[IiＩｉ]\d+\]/.test(line)) {
+        errors.push(`${idx + 1}번째 줄: 코드 블록(\`\`\`/~~~) 안에 대조표 쟁점이 들어 있습니다. 코드 블록 표시를 빼고 본문으로 쓰세요.`);
+      }
+      return;
+    }
+    if (!HEADING_RE.test(line)) {
+      if (!trimmed.startsWith('|') && !trimmed.startsWith('>') && !/^(?: {4}|\t)/.test(line) && NON_HEADING_ISSUE_RE.test(line)) {
+        errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${trimmed}`);
+      }
+      return;
+    }
     heads.push(idx);
     const m = line.match(ISSUE_HEAD_RE);
     if (m) {
       if (issues.has(m[1])) issues.get(m[1]).lines.push(idx + 1);
       else issues.set(m[1], { title: m[2], lines: [idx + 1], start: idx });
-    } else if (/\[I\d+\]/.test(line)) {
-      errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${line.trim()}`);
+    } else if (ISSUE_SUSPECT_HEAD_RE.test(line)) {
+      errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${trimmed}`);
     }
   });
   if (inFence) {
@@ -181,8 +195,12 @@ export function checkDecisions(dec, issues) {
     const hasAllowableBasis = hasAdmitted || mainVerdicts.includes(VERDICTS[0]);
     if (DISCIPLINE_ACTIONS.includes(dec.전체_조치) && !hasAllowableBasis) {
       errors.push(`모순된 결정: 인정·일부 인정된 본안 쟁점이 없는데 전체_조치가 "${dec.전체_조치}"입니다.`);
+    } else if (dec.전체_조치 === '일부 요구 · 일부 기각' && mainVerdicts.length > 0 && mainVerdicts.every((v) => v === '인정')) {
+      errors.push('모순된 결정: 모든 본안 쟁점이 "인정"인데 전체_조치가 "일부 요구 · 일부 기각"입니다.');
     } else if (dec.전체_조치 === '기각(종결)' && hasAdmitted) {
       errors.push('모순된 결정: 인정·일부 인정된 본안 쟁점이 있는데 전체_조치가 "기각(종결)"입니다.');
+    } else if (dec.전체_조치 === '기각(종결)' && mainVerdicts.length > 0 && !mainVerdicts.some((v) => v === '불인정') && mainVerdicts.some((v) => v === '판단유보')) {
+      errors.push('모순된 결정: 불인정된 본안 쟁점 없이 판단유보만 있는데 전체_조치가 "기각(종결)"입니다.');
     }
   }
   return errors;
