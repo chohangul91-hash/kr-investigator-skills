@@ -175,17 +175,25 @@ CITE_ITEM_RE = re.compile(
     r'(?:[ \t]*(?:' + CITE_MOD_PAT + r'|의))*'
     r'(?:(?P<sep>(?:[ \t]*' + CITE_SEP_PAT + r')+)(?:[ \t]*(?:' + CITE_MOD_PAT + r'|의))*)?'
     r'[ \t]*'
-    r'(?:제[ \t]*(?P<n>\d+(?:[ \t]*(?:[~∼～\-–－]|내지|[,·ㆍ])[ \t]*\d+)*)[ \t]*'
-    r'(?P<unit>항|호(?!증|[ \t]*(?:서식|안건|의안)))'
+    r'(?:(?:제[ \t]*)?(?P<n>\d+(?:[ \t]*(?:[~∼～\-–－]|내지|[,·ㆍ])[ \t]*\d+)*)[ \t]*'
+    r'(?P<unit>항(?!목)|호(?!증|실|선|기|수|[ \t]*(?:서식|안건|의안)))'
     r'(?:[ \t]*의[ \t]*(?P<sub>\d+)(?!\d|[ \t]*(?:가지|개|건|명|회|차|항|호|일|월|년|원|배|번|분의|%)))?'
+    r'|(?P<ch>[①-⑳㉑-㉟](?:[ \t]*(?:[~∼～\-–－]|내지|[,·ㆍ])[ \t]*[①-⑳㉑-㉟])*)(?:[ \t]*항(?!목)(?:[ \t]*의[ \t]*(?P<chsub>\d+)(?!\d|[ \t]*(?:가지|개|건|명|회|차|항|호|일|월|년|원|배|번|분의|%)))?|(?=[ \t]*(?:(?:제[ \t]*)?\d+[ \t]*호|[가나다라마바사아자차카타파하]목)))'
     r'|(?:제[ \t]*)?(?P<m>[가나다라마바사아자차카타파하](?:[ \t]*(?:[~∼～\-–－]|내지|[,·ㆍ])[ \t]*[가나다라마바사아자차카타파하])*)목(?!적|록|표|소리))'
+)
+RANGE_ONLY_SEP_RE = re.compile(r'^[ \t]*(?:[~∼～\-–－]|내지|부터)[ \t]*$')
+ARTICLE_RANGE_BETWEEN_RE = re.compile(
+    r'^[ \t]*(?:[(（][^()（）\n]{1,40}[)）][ \t]*|[\[【][^\[\]【】\n]{1,40}[\]】][ \t]*)?(?:[~∼～\-–－]|내지|부터)[ \t]*$'
 )
 # 초안에서 정한 줄임말: 「규정 이름」(이하 "조사규정"이라 한다)
 ALIAS_RE = re.compile(r'[(（][ \t]*이하[ \t]*["“\'‘「『]([^"”\'’」』\n]{2,30})["”\'’」』]')
 # "부칙", "부칙 <제10호, 2026. 1. 1.>" 줄 및 한 줄 "부칙 제1조(시행일) …": 이후 조문은 본칙과 따로 관리한다
 APPENDIX_LINE_RE = re.compile(r'^부\s*칙(?:\s*[<〈《(（\[].*)?$')
 APPENDIX_INLINE_RE = re.compile(r'^(부\s*칙(?:\s*[<〈《(（\[][^>〉》)）\]\n]{1,60}[>〉》)）\]])*)\s+(제\s*\d+\s*조.*)$')
-APPENDIX_TAG_RE = re.compile(r'제[ \t]*(\d+)[ \t]*호|((?:19|20)\d{2})\.[ \t]*(\d{1,2})\.[ \t]*(\d{1,2})\.?')
+APPENDIX_TAG_RE = re.compile(
+    r'제[ \t]*(\d+)[ \t]*호'
+    r'|((?:19|20)\d{2})(?:\.[ \t]*(\d{1,2})\.[ \t]*(\d{1,2})\.?|([-/])[ \t]*(\d{1,2})\5[ \t]*(\d{1,2})|[ \t]*년[ \t]*(\d{1,2})[ \t]*월[ \t]*(\d{1,2})[ \t]*일)'
+)
 # 공백 포함 가지조문("제5조의 99")을 인식하되 "제5조의 3가지", "제5조의 12가지" 같은 수량·단위 표현은 본조("제5조")로 유지한다
 CITE_RE = re.compile(
     r'제\s*(\d+)\s*조(?:\s*의\s*(\d+)(?!\d|\s*(?:가지|개|건|명|회|차|항|호|목|일|월|년|원|배|번)))?'
@@ -226,8 +234,8 @@ KNOWN_EXT_LAWS = (
 # 법률·시행령·시행규칙·조례로 끝나는 이름은 외부 법령으로 본다("근로기준법 시행령"처럼 띄어 쓴 공식 명칭 포함)
 EXT_SUFFIX_RE = re.compile(
     r'(?:「[^」\n]{1,40}(?:법률|시행령|시행규칙|조례)」'
-    r'|[가-힣A-Za-z0-9]{2,24}(?:법률|시행령|시행규칙|조례)'
-    r'|[가-힣A-Za-z0-9·]{1,24}법[ \t]+(?:시행령|시행규칙))\s*$'
+    r'|[가-힣A-Za-z0-9·ㆍ・]{2,24}(?:법률|시행령|시행규칙|조례)'
+    r'|[가-힣A-Za-z0-9·ㆍ・]{1,24}법[ \t]+(?:시행령|시행규칙))\s*$'
 )
 SUB_LAW_TAIL_RE = re.compile(r'[ \t]+(시행령|시행규칙)$')
 # "같은 법", "동법 시행령": 단어 중간("노동법")은 제외
@@ -260,7 +268,7 @@ LAW_NAME_TAIL_RE = re.compile(
     r'|〈(' + LAW_WRAPPED_INNER + r')〉'
     r'|`(' + LAW_WRAPPED_INNER + r')`'
     r'|【(' + LAW_WRAPPED_INNER + r')】'
-    r'|([가-힣A-Za-z0-9·]*' + ALL_LAW_SUFFIXES + r')'
+    r'|([가-힣A-Za-z0-9·ㆍ・]*' + ALL_LAW_SUFFIXES + r')'
     r')\s*$'
 )
 CLOSE_WRAP_STRIP_RE = re.compile(r'[」』》>〉"”\'’*`】\s]+$')
@@ -279,7 +287,8 @@ CONTINUE_RE = re.compile(
     r'^(?:[ \t]*(?:'
     r'[,·ㆍ~∼～\-–－]|및|와|과|또는|내지|부터|까지'
     r'|' + CITE_MOD_PAT + r'|의'
-    r'|제[ \t]*\d+[ \t]*(?:항|호|목)(?:[ \t]*의[ \t]*\d+)?'
+    r'|(?:제[ \t]*)?\d+[ \t]*(?:항(?!목)|호(?!증|실|선|기|수)|목)(?:[ \t]*의[ \t]*\d+)?'
+    r'|[①-⑳㉑-㉟](?:[ \t]*항(?!목))?(?:[ \t]*의[ \t]*\d+)?'
     r'|(?:제[ \t]*)?[가-하]목'
     r'|[(（][^()（）\n]{1,40}[)）]'
     r'|[\[【][^\[\]【】\n]{1,40}[\]】]'
@@ -316,6 +325,11 @@ INVISIBLE_EXTRA = frozenset(
     + tuple(chr(c) for c in range(0xFE00, 0xFE10))
 )
 UNICODE_HSPACE_RE = re.compile(r'[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]')
+FW_DIGIT_TRANS = str.maketrans('０１２３４５６７８９', '0123456789')
+
+
+def norm_digits(s):
+    return (s or '').translate(FW_DIGIT_TRANS)
 
 
 def is_invisible(ch):
@@ -350,11 +364,14 @@ def unwrap_inline_md(text):
 
 def extract_appendix_tags(text):
     tags = set()
-    for m in APPENDIX_TAG_RE.finditer(text or ''):
+    for m in APPENDIX_TAG_RE.finditer(norm_digits(text or '')):
         if m.group(1):
             tags.add(f'호:{int(m.group(1))}')
         elif m.group(2):
-            tags.add(f'날:{int(m.group(2))}-{int(m.group(3))}-{int(m.group(4))}')
+            y = int(m.group(2))
+            mo = int(m.group(3) or m.group(6) or m.group(8))
+            d = int(m.group(4) or m.group(7) or m.group(9))
+            tags.add(f'날:{y}-{mo}-{d}')
     return frozenset(tags)
 
 
@@ -371,7 +388,7 @@ def read_utf8_file(path):
 
 
 def norm_no(raw):
-    m = re.search(r'제\s*(\d+)\s*조(?:\s*의\s*(\d+))?', raw or '')
+    m = re.search(r'제\s*(\d+)\s*조(?:\s*의\s*(\d+))?', norm_digits(raw or ''))
     if not m:
         return ''
     return f'제{m.group(1)}조의{m.group(2)}' if m.group(2) else f'제{m.group(1)}조'
@@ -417,7 +434,7 @@ def parse_articles(text):
     part, sec_id, in_annex, last_main_key, cur_app_tags = '본칙', 0, False, None, frozenset()
     for idx, line in enumerate(lines):
         stripped = line.strip()
-        candidate = strip_md_heading(line)
+        candidate = norm_digits(strip_md_heading(line))
         marked = stripped.startswith('#') or (stripped.startswith('**') and stripped.endswith('**'))
         app_inline = APPENDIX_INLINE_RE.match(candidate)
         if app_inline:
@@ -557,12 +574,16 @@ def convert_paren_markers(text, convert_ho=True, convert_mok=True):
     return ''.join(out)
 
 
+LINE_WRAP_PAREN_HO_RE = re.compile(r'^([ \t]*)\((\d{1,2}(?:의\d{1,2})?)\)(?=[ \t]+\S)', re.M)
+
+
 def article_items(body):
     """조문 본문에 실제로 있는 (항, 호, 목) 묶음과, ①이 하나라도 있는지. 삭제된 항·호·목은 넣지 않는다"""
+    text = norm_digits(body)
     text = re.sub(
         r'^[ \t#*]*(?:부\s*칙(?:\s*[<〈《(（\[][^>〉》)）\]\n]{1,60}[>〉》)）\]])*\s+)?제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:' + REG_TITLE_PAT + r')?[ \t*]*',
         '',
-        body,
+        text,
         count=1,
     )
     body_lines = text.split('\n')
@@ -570,12 +591,17 @@ def article_items(body):
         if is_annex_heading(body_lines, bi):
             text = '\n'.join(body_lines[:bi])
             break
-    text_no_dates = DATE_DOT_STRIP_RE.sub(' ', text)
-    text = convert_paren_markers(
-        text,
-        convert_ho=not LINE_DOT_HO_RE.search(text_no_dates),
-        convert_mok=not LINE_DOT_MOK_RE.search(text_no_dates),
-    )
+    # 항별로 점/괄호 호·목 형식을 독립 판별해 한 조문 안의 혼용(① 1. / ② 1) 또는 (1))을 모두 인식한다
+    conv_segs = []
+    for seg in re.split(r'(?=[①-⑳㉑-㉟])', text):
+        seg_no_dates = DATE_DOT_STRIP_RE.sub(' ', seg)
+        has_dot_ho = bool(LINE_DOT_HO_RE.search(seg_no_dates))
+        has_dot_mok = bool(LINE_DOT_MOK_RE.search(seg_no_dates))
+        seg_conv = convert_paren_markers(seg, convert_ho=not has_dot_ho, convert_mok=not has_dot_mok)
+        if not has_dot_ho and not LINE_DOT_HO_RE.search(DATE_DOT_STRIP_RE.sub(' ', seg_conv)):
+            seg_conv = LINE_WRAP_PAREN_HO_RE.sub(r'\1\2.', seg_conv)
+        conv_segs.append(seg_conv)
+    text = ''.join(conv_segs)
     items, has_para = set(), False
     h, o, cur_m = '', '', ''
     for m in ITEM_RE.finditer(text):
@@ -658,6 +684,32 @@ def expand_num_expr(expr, sub=''):
     return vals
 
 
+def circled_to_int(ch):
+    code = ord(ch)
+    return code - 0x245F if code <= 0x2473 else code - 0x3251 + 21
+
+
+def expand_circled_expr(expr, sub=''):
+    tokens = re.split(r'[ \t]*(~|∼|～|\-|–|－|내지|,|·|ㆍ)[ \t]*', expr.strip())
+    vals = [str(circled_to_int(tokens[0]))]
+    i = 1
+    while i + 1 < len(tokens):
+        sep, nxt = tokens[i], tokens[i + 1]
+        nxt_n = circled_to_int(nxt)
+        if sep in ('~', '∼', '～', '-', '–', '－', '내지'):
+            a = int(vals[-1])
+            if a < nxt_n and nxt_n - a <= 30:
+                vals.extend(str(x) for x in range(a + 1, nxt_n + 1))
+            else:
+                vals.append(str(nxt_n))
+        else:
+            vals.append(str(nxt_n))
+        i += 2
+    if sub:
+        vals[-1] = f'{vals[-1]}의{sub}'
+    return vals
+
+
 def expand_mok_expr(expr):
     tokens = re.split(r'[ \t]*(~|∼|～|\-|–|－|내지|,|·|ㆍ)[ \t]*', expr.strip())
     vals = [tokens[0]]
@@ -678,7 +730,7 @@ def expand_mok_expr(expr):
 
 def cited_items_with_end(text, pos, init_h='', init_o=''):
     """조 번호(제목) 바로 뒤에 이어진 항·호·목 묶음들과 끝 위치: "제1항 제2~3호" → ([('1','2',''), ('1','3','')], end)"""
-    out, cur = [], None
+    out, cur, prev_level = [], None, None
     while True:
         m = CITE_ITEM_RE.match(text, pos)
         if not m or (cur is None and m.group('sep')):
@@ -687,19 +739,37 @@ def cited_items_with_end(text, pos, init_h='', init_o=''):
         if m.group('m'):
             vals, level = expand_mok_expr(m.group('m')), 2
             news = [(h, o, mv) for mv in vals]
+        elif m.group('ch'):
+            vals, level = expand_circled_expr(m.group('ch'), m.group('chsub') or ''), 0
+            news = [(hv, '', '') for hv in vals]
         elif m.group('unit').startswith('항'):
             vals, level = expand_num_expr(m.group('n'), m.group('sub') or ''), 0
             news = [(hv, '', '') for hv in vals]
         else:
             vals, level = expand_num_expr(m.group('n'), m.group('sub') or ''), 1
             news = [(h, ov, '') for ov in vals]
+        # 반복 단위 범위(제1항~제5항·제1항부터 제5항까지·제1호~제3호·가목~다목)의 중간 항·호·목 전개
+        sep = m.group('sep') or ''
+        if cur and sep and level == prev_level and RANGE_ONLY_SEP_RE.match(sep):
+            if level == 0 and cur[0].isdigit() and news[0][0].isdigit():
+                a, b = int(cur[0]), int(news[0][0])
+                if a < b and b - a <= 30:
+                    out.extend((str(k), '', '') for k in range(a + 1, b))
+            elif level == 1 and cur[0] == h and cur[1].isdigit() and news[0][1].isdigit():
+                a, b = int(cur[1]), int(news[0][1])
+                if a < b and b - a <= 30:
+                    out.extend((h, str(k), '') for k in range(a + 1, b))
+            elif level == 2 and cur[0] == h and cur[1] == o and cur[2] in MOK_ORDER and news[0][2] in MOK_ORDER:
+                ia, ib = MOK_ORDER.find(cur[2]), MOK_ORDER.find(news[0][2])
+                if 0 <= ia < ib:
+                    out.extend((h, o, MOK_ORDER[k]) for k in range(ia + 1, ib))
         # 이음말 없이 더 깊은 단계로 내려가면 앞 묶음을 늘린 것이고, 아니면 새 묶음이다
-        if cur and not m.group('sep') and not any(cur[level:]):
+        if cur and not sep and not any(cur[level:]):
             out[-1] = news[0]
             out.extend(news[1:])
         else:
             out.extend(news)
-        cur, pos = news[-1], m.end()
+        cur, prev_level, pos = news[-1], level, m.end()
     return out, pos
 
 
@@ -778,15 +848,19 @@ def match_law_list(trimmed, laws, fuzzy=False):
             sm2 = SUB_LAW_TAIL_RE.search(inner)
             if sm2:
                 candidates.append((inner[:sm2.start()].rstrip(), sm2.group(1), True))
+    norm_dot = lambda s: re.sub(r'[ㆍ・]', '·', s)
     for target, cur_sub, is_wrapped in candidates:
+        ntarget = norm_dot(target)
         for law in laws:
+            nlaw = norm_dot(law)
             if is_wrapped:
-                if target == law:
+                if ntarget == nlaw:
                     return f'{wrapped_tok} {sub}' if sub else wrapped_tok
-            elif target.endswith(law):
-                before_idx = len(target) - len(law) - 1
+            elif ntarget.endswith(nlaw):
+                before_idx = len(ntarget) - len(nlaw) - 1
                 if before_idx < 0 or not re.match(r'[가-힣A-Za-z0-9]', target[before_idx]):
-                    return f'{law} {cur_sub}' if cur_sub else law
+                    matched_law = target[len(target) - len(law):]
+                    return f'{matched_law} {cur_sub}' if cur_sub else matched_law
         if fuzzy:
             for law in laws:
                 chars = [re.escape(c) for c in squash(law)]
@@ -1084,7 +1158,7 @@ def match_title_after(draft_text, pos):
 
 def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
     # 같은 조 번호가 여럿이면(예: 복수 부칙) 제목·부칙 연혁 태그가 맞는 조문이 있어야 [OK], 항·호·상대 참조도 일치 후보군에서 확인한다
-    draft_text = unwrap_inline_md(nfc(draft_text))
+    draft_text = unwrap_inline_md(norm_digits(nfc(draft_text)))
     tables = {'self': {}, 'appendix': {}}
     for a in articles:
         tables['appendix' if a.get('part') == '부칙' else 'self'].setdefault(a['no'], []).append(a)
@@ -1113,7 +1187,7 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
     events.sort(key=lambda e: e[1])
 
     last_law = ('', '')
-    prev_end, prev_kind, prev_no = None, None, None
+    prev_end, prev_kind, prev_no, prev_had_items, prev_app_tag_src = None, None, None, False, ''
     last_ctx = None
     for ev_kind, _, m in events:
         if ev_kind == 'rel':
@@ -1130,7 +1204,7 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
                 init_h, init_o = '', ''
             t, t_title = match_title_after(draft_text, m.end())
             scan_pos = t.end() if t else m.end()
-            rel_items, _ = cited_items_with_end(draft_text, scan_pos, init_h=init_h, init_o=init_o)
+            rel_items, rel_end = cited_items_with_end(draft_text, scan_pos, init_h=init_h, init_o=init_o)
             rel_candidates = last_ctx['candidates']
             title_ok = True
             if last_ctx['kind'][0] in ('self', 'appendix') and rel_candidates and t and m.group('jo') and not m.group('johang'):
@@ -1150,6 +1224,7 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
                                 add(found, lbl)
                         else:
                             add(missing_items, lbl)
+            prev_end, prev_kind, prev_no, prev_had_items, prev_app_tag_src = rel_end, last_ctx['kind'], None, bool(rel_items), ''
             continue
 
         no = f'제{m.group(1)}조의{m.group(2)}' if m.group(2) else f'제{m.group(1)}조'
@@ -1181,6 +1256,8 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
                 if not break_ext:
                     kind = prev_kind
                     inherited = True
+                    if kind[0] == 'appendix':
+                        app_tag_src = prev_app_tag_src
         if not inherited:
             prefix = draft_text[max(0, m.start() - PREFIX_WINDOW):m.start()]
             kind, named = classify_citation(prefix, extra_laws, self_names, last_law, aliases)
@@ -1190,7 +1267,33 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
                 am_pref = APPENDIX_TAIL_RE.search(prefix)
                 if am_pref:
                     app_tag_src = prefix[am_pref.start():]
-        prev_end, prev_kind, prev_no = m.end(), kind, no
+        # 반복 조 범위(제1조~제5조·제1조부터 제5조까지·제1조 내지 제5조)의 중간 조문 실존·삭제 검증
+        if (inherited and kind[0] in ('self', 'appendix') and prev_kind == kind
+                and not prev_had_items and between is not None and ARTICLE_RANGE_BETWEEN_RE.match(between)):
+            pm = re.fullmatch(r'제(\d+)조', prev_no or '')
+            cm = re.fullmatch(r'제(\d+)조', no)
+            if pm and cm:
+                a_num, b_num = int(pm.group(1)), int(cm.group(1))
+                if a_num < b_num and b_num - a_num <= 30:
+                    mid_table = tables[kind[0]]
+                    mid_req_tags = extract_appendix_tags(prev_app_tag_src) if kind[0] == 'appendix' else frozenset()
+                    for k in range(a_num + 1, b_num):
+                        mid_no = f'제{k}조'
+                        mid_lbl = f'부칙 {mid_no}' if kind[0] == 'appendix' else mid_no
+                        if mid_no not in mid_table:
+                            add(missing, mid_lbl)
+                            continue
+                        mid_pool = mid_table[mid_no]
+                        if mid_req_tags:
+                            mid_pool = [a for a in mid_pool if mid_req_tags.issubset(a.get('app_tags', frozenset()))]
+                            if not mid_pool:
+                                add(missing, mid_lbl)
+                                continue
+                        if not any(not a['deleted'] for a in mid_pool):
+                            add(deleted, mid_lbl)
+                        else:
+                            add(found, mid_lbl)
+        prev_end, prev_kind, prev_no, prev_had_items, prev_app_tag_src = m.end(), kind, no, bool(items), app_tag_src
 
         cur_h = items[-1][0] if items else ''
         cur_o = items[-1][1] if items else ''
@@ -1306,7 +1409,7 @@ def main():
             print('[WARN] 등록 규정에 없는 항·호:', ', '.join(missing_items))
         if deleted:
             print('[WARN] 삭제된 조문:', ', '.join(deleted))
-        if not CITE_RE.search(draft):
+        if not CITE_RE.search(norm_digits(draft)):
             print('[참고] 초안에서 조문 인용(제○조)을 찾지 못했습니다.')
         if missing or unknown or title_mismatch or missing_items or deleted:
             sys.exit(1)

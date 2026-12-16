@@ -31,7 +31,7 @@ const LOOKALIKE_PREFIX_PAT = String.raw`(?![SsＳｓ]${HS_PAT}*[\d０-９]+(?![A
 const LOOKALIKE_BODY_PAT = String.raw`[[［【〔〖]${HS_PAT}*(?:${LOOKALIKE_PREFIX_PAT})?[SsＳｓ]${HS_PAT}*[\d０-９]{1,5}(?:${HS_PAT}*[,，;；/／·ㆍ~∼～\-–—－]${HS_PAT}*(?:${LOOKALIKE_PREFIX_PAT}[SsＳｓ]|[SsＳｓ]?)${HS_PAT}*[\d０-９]{1,5})*${HS_PAT}*[\]］】〕〗]`;
 export const LOOKALIKE_CITE_RE = new RegExp(LOOKALIKE_BODY_PAT, 'gu');
 const LOOKALIKE_CITE_EXACT_RE = new RegExp(`^${LOOKALIKE_BODY_PAT}$`, 'u');
-const BRACKET_CAND_RE = /[[［【〔〖][^\]］】〕〗\n]{1,200}[\]］】〕〗]/gu;
+const BRACKET_CAND_RE = /[[［【〔〖][^\[\]［］【】〔〕〖〗\n]{1,200}[\]］】〕〗]/gu;
 
 // 구분선(---, ***, ___) 줄은 근거 문장이 아니므로 색인하지 않는다
 const THEMATIC_BREAK_RE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
@@ -368,7 +368,7 @@ export function stripSentenceIds(text) {
   const { kinds } = classifyLines(lines);
   return lines.map((line, idx) => {
     if (kinds[idx] !== 'body') return line;
-    const cleaned = line.replace(/\[[^\]\n]{1,80}\]/g, (tok) => {
+    const cleaned = line.replace(/\[[^\[\]\n]+\]/g, (tok) => {
       const plain = normalizeHorizSpace(stripZeroWidth(tok));
       return plain !== tok && EXACT_CITE_TOKEN_RE.test(plain) ? plain : tok;
     });

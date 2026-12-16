@@ -15,7 +15,7 @@ const ADMIT_ONLY_RE = /인정(?:합니까|하십니까|하세요|하시겠습니
 const PRESSING_RE = /(?:왜|계속(?:해서)?)\s*(?:그렇게\s*)?부인(?:만\s*)?(?:합니까|하(?:십니까|시나요|나요|세요|는|시는))|거짓말을?\s*(?:한|하신|하는|하시는)\s*(?:것(?!이?라)|이유|까닭|경위)/;
 const OPINION_RE = /어떻게\s*생각(?:합니까|하(?:십니까|시나요|나요|세요|시는지|는지))/;
 // 발언 인용부호(큰따옴표·작은따옴표·겹낫표·홑낫표) 단일 정의: 마스킹·출처·1문장 전제·2문장 전제가 같은 집합을 본다
-const ANY_QUOTE_PAT = String.raw`(?:["“][^"”\n]{2,}["”]|['‘][^'’\n]{2,}['’]|『[^『』\n]{2,}』|「[^「」\n]{2,}」)`;
+const ANY_QUOTE_PAT = String.raw`(?:["“][^"“”\n]{2,}["”]|['‘][^'‘’\n]{2,}['’]|『[^『』\n]{2,}』|「[^「」\n]{2,}」)`;
 const CLOSE_EMPH_PAT = '(?:(?:\\*+|_+|~~|`)[ \\t]*){0,4}';
 const CLOSE_EMPH_PREFIX_RE = /^(?:(?:\*+|_+|~~|`)[ \t]*){1,4}/;
 const PREMISE_ACT_NOUN = String.raw`(?:말(?:씀)?|발언|표현|행동|행위|태도|지시|요구|연락|메시지|문자)`;
@@ -63,18 +63,47 @@ const NEUTRAL_ADMIT_DENY_SPAN_RE = new RegExp(
   'g'
 );
 const EMOTION_RE = /(기분이\s*어땠|심정이\s*어땠|생생하게\s*묘사|표정이\s*얼마나|얼마나\s*화|마음이\s*어땠|느낌을\s*자세히|(?:기분|심정|감정|느낌|마음)\s*(?:은|는|이|가)?\s*(?:어떠|어땠|어떻)|얼마나\s*(?:무서|두려|힘들|괴로|억울|불쾌|수치))/;
-const DOUBLE_QUOTE_SPAN_RE = /"([^"\n]{2,})"|“([^“”\n]{2,})”/g;
+const DOUBLE_QUOTE_SPAN_RE = /"(?=[^"\n]{2,}")([^"“”\n]*(?:“[^“”\n]*”[^"“”\n]*)*)"|“([^“”\n]{2,})”|"([^"“”\n]{2,})”|“([^"“”\n]{2,})"/g;
 // 약식 연도('26. 9. 18. / ‘26. 9. 18.)와 영문 축약(don't)의 아포스트로피는 작은따옴표 짝짓기에서 제외한다
 const APOSTROPHE_RE = /(?<![A-Za-z0-9가-힣])['‘’](?=\d{2}[ \t]*[.년/-])|(?<=[A-Za-z])['‘’](?=[A-Za-z])/g;
-// 작은따옴표·겹낫표·홑낫표 인용 발언은 조직명('운영지원팀')·법령명(「근로기준법」)과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
-const SINGLE_QUOTE_SPAN_RE = /'([^'\n]{2,})'|‘([^‘’\n]{2,})’|『([^『』\n]{2,})』|「([^「」\n]{2,})」/g;
+// 작은따옴표(혼합 포함)·겹낫표·홑낫표 인용 발언은 조직명('운영지원팀')·법령명(「근로기준법」)과 구분해 발언 동사·인용 조사가 뒤따를 때 검사한다
+const SINGLE_QUOTE_SPAN_RE = /['‘]([^'‘’\n]{2,})['’]|『([^『』\n]{2,})』|「([^「」\n]{2,})」/g;
 const DOC_LAW_NAME_RE = /(?:규정|규칙|법률?|시행령|시행규칙|조례|지침|내규|세칙|요강|준칙|강령|예규|훈령|고시|매뉴얼|지침서|보고서|계획서|신고서|진술서|확인서|조서|소명서|의견서|경위서|결과서|통지서|요구서|요청서|결정서|처분서|계약서|협약서|각서|서약서|공문|회의록|녹취록|대조표|편람|안내서|기준)$/;
 const NON_SPEECH_PRED_RE = /^[ \t]*(?:판단|규정|정의|분류|평가|해석|볼[ \t]*수|보[았인]|본다|여[겨기]|불[리려]|칭[하해]|명명|일컫|간주|인식|지칭)/;
 const NON_SPEECH_NOUN_RE = /^[ \t]*(?:쟁점|요건|개념|유형|사유|항목|제목|명칭|기준|원칙|행위|용어|표현은|분류|범주|정의|규정|조항|혐의|의혹|문제|사안|사건|단어)/;
 const SPEECH_VERB_RE = /(?:말|발언|소리|고성|폭언|지시|외치|외쳤|외치신|외치셨|욕(?:했|한|하|설)|따졌|따진|따지|다그쳤|다그친|다그치|윽박질렀|윽박지른|윽박지르|꾸짖었|꾸짖은|꾸짖으|답변|답했|답하|진술|주장|적시|전했|전한|전하|물었|물은|물으|요구|언급|표현|보냈|보낸|보내신|보내셨|적었|적은|적으신|적으셨|협박|비난|모욕|질책|호통|통보|기재|적혀|적힌|반박|해명|부인|인정|확인|들었|들은|들으|질렀|지른|지르신|지르셨|문자|메시지|연락|했|하였|하신|하셨|하십|하세요|하시|함|한다(?=[ \t,.]|$))/;
 const SPEECH_NOUN_RE = /^[ \t]*(?:말|발언|소리|고성|폭언|지시|요구|연락|메시지|문자|표현|문구|내용|진술|답변|주장|취지|협박|언급|통보)/;
 const SEPARATE_CLAUSE_RE = /(?:[.?!。]\s*|\n|(?:^|[\s,])(?:또|또한|별도로|그\s*밖에도|추가로|한편|이어서|그리고\s*(?:다른|별도|이후)))/;
-const ALL_QUOTES_RE = /"[^"\n]*"|“[^“”\n]*”|'[^'\n]*'|‘[^‘’\n]*’|『[^『』\n]*』|「([^「」\n]*)」/g;
+const ALL_QUOTES_RE = /"(?:[^"“”\n]*(?:“[^“”\n]*”[^"“”\n]*)*)"|“[^“”\n]*”|"[^"“”\n]*”|“[^"“”\n]*"|['‘][^'‘’\n]*['’]|『[^『』\n]*』|「([^「」\n]*)」/g;
+
+function stripInlineMd(s) {
+  let out = s;
+  for (let i = 0; i < 4; i += 1) {
+    const nxt = out
+      .replace(/`([^`\n]+)`/g, '$1')
+      .replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1')
+      .replace(/___([^_\n]+)___/g, '$1')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .replace(/~~([^~\n]+)~~/g, '$1')
+      .replace(/(?<!\*)\*(?![*\s])([^\s*](?:[^*\n]*[^\s*])?)\*(?!\*)/g, '$1')
+      .replace(/(?<![A-Za-z0-9_])_(?![_\s])([^\s_](?:[^_\n]*[^\s_])?)_(?![A-Za-z0-9_])/g, '$1');
+    if (nxt === out) break;
+    out = nxt;
+  }
+  return out;
+}
+
+function findTagLeading(text) {
+  const masked = text.replace(KO_DATE_DOT_RE, '$1/$2/$3');
+  for (const sent of masked.split(/[.?!？。\n]+/)) {
+    const s = sent.trim();
+    if (!s || OPEN_QUESTION_RE.test(s)) continue;
+    const hit = s.match(TAG_ENDING_RE);
+    if (hit) return hit;
+  }
+  return null;
+}
 
 function maskNonDocQuotes(text, replacement) {
   return text.replace(ALL_QUOTES_RE, (m, gCorner) => (
@@ -84,30 +113,30 @@ function maskNonDocQuotes(text, replacement) {
 
 function findSpeechQuoteSpans(text) {
   const spans = [];
-  const maskedDbl = text.replace(DOUBLE_QUOTE_SPAN_RE, (m, g1, g2, offset) => {
-    spans.push({ inner: g1 ?? g2, start: offset, end: offset + m.length });
+  const maskedDbl = text.replace(DOUBLE_QUOTE_SPAN_RE, (m, g1, g2, g3, g4, offset) => {
+    spans.push({ inner: g1 ?? g2 ?? g3 ?? g4, start: offset, end: offset + m.length });
     return ' '.repeat(m.length);
   });
   for (const m of maskedDbl.matchAll(SINGLE_QUOTE_SPAN_RE)) {
-    const inner = m[1] ?? m[2] ?? m[3] ?? m[4];
-    if (m[4] !== undefined && DOC_LAW_NAME_RE.test(inner.trim())) continue;
+    const inner = m[1] ?? m[2] ?? m[3];
+    if (m[3] !== undefined && DOC_LAW_NAME_RE.test(inner.trim())) continue;
     const end = m.index + m[0].length;
     const after = maskedDbl.slice(end, end + 44).split(/[.?!。\n]/)[0].replace(CLOSE_EMPH_PREFIX_RE, '');
-    const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|이?라(?=[ \t])|(?:며|면서)(?=[ \t,.]|$)|하고(?=[ \t])|고(?=[ \t])|는(?=[ \t]))/);
+    const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|이?라(?=[ \t,])|(?:며|면서)(?=[ \t,.]|$)|하고(?=[ \t,])|고(?=[ \t,])|는(?=[ \t]))/);
     if (!p) continue;
     const particle = p[1];
-    const rest = after.slice(p[0].length);
+    const restTrim = after.slice(p[0].length).replace(/^[ \t,]+/, '');
     let ok = false;
     if (/^이?라(?:며|면서)$|^(?:며|면서)$/.test(particle)) {
       ok = true;
     } else if (/^이?라고$/.test(particle)) {
-      ok = !NON_SPEECH_PRED_RE.test(rest);
+      ok = !NON_SPEECH_PRED_RE.test(restTrim);
     } else if (/^이?라는$/.test(particle)) {
-      ok = !NON_SPEECH_NOUN_RE.test(rest);
+      ok = !NON_SPEECH_NOUN_RE.test(restTrim);
     } else if (/^(?:이?라|하고|고)$/.test(particle)) {
-      ok = !NON_SPEECH_PRED_RE.test(rest) && SPEECH_VERB_RE.test(rest);
+      ok = !NON_SPEECH_PRED_RE.test(restTrim) && SPEECH_VERB_RE.test(restTrim);
     } else if (particle === '는') {
-      ok = SPEECH_NOUN_RE.test(rest);
+      ok = SPEECH_NOUN_RE.test(restTrim);
     }
     if (ok) spans.push({ inner, start: m.index, end });
   }
@@ -193,8 +222,8 @@ export function lintQA(text) {
       issues.push(`${label}: 질문 본문이 비어 있습니다 — 구체적인 질문 내용을 작성하세요.`);
       continue;
     }
-    // 따옴표 안의 인용 원문은 묶음·유도·감정·출처 검사에서 제외해 오탐과 자기출처 우회를 막는다
-    const qBodyNoApos = qBody.replace(APOSTROPHE_RE, '');
+    // 인라인 마크다운 강조(**갑**질 등)를 벗겨 유도·감정·전제 우회를 차단하고, 따옴표 안 인용 원문은 마스킹한다
+    const qBodyNoApos = stripInlineMd(qBody).replace(APOSTROPHE_RE, '');
     const unquoted = maskNonDocQuotes(qBodyNoApos, ' "" ');
 
     // 1. 묶음 질문 검사 (반각 ? 및 전각 ？ 합산 2개 이상 또는 의문사 2종 이상)
@@ -206,11 +235,11 @@ export function lintQA(text) {
       issues.push(`${label}: 묶음 질문 의심 (의문사 ${[...asks].join('·')}). 한 문항에 하나의 사실만 묻도록 분리하세요.`);
     }
     // 2. 유도·평가형 질문 검사 (전제형은 원문 우선 검사, 종결형은 중립 인정·부인 구간 제외 후 검사,
-    //    「~죠?」 같은 확인형 종결은 의문사가 없는 예·아니요 질문일 때만)
+    //    「~죠?」 같은 확인형 종결은 문장 단위로 의문사가 없는 예·아니요 문장일 때만)
     const premiseLead = unquoted.match(PREMISE_LEADING_RE);
     const neutralized = unquoted.replace(NEUTRAL_ADMIT_DENY_SPAN_RE, ' ');
     const endingLead = premiseLead ? null : [ENDING_LEADING_RE, ADMIT_ONLY_RE, PRESSING_RE, OPINION_RE].map((re) => neutralized.match(re)).find(Boolean);
-    const tagLead = premiseLead || endingLead || OPEN_QUESTION_RE.test(neutralized) ? null : neutralized.match(TAG_ENDING_RE);
+    const tagLead = premiseLead || endingLead ? null : findTagLeading(neutralized);
     const lead = premiseLead || endingLead || tagLead;
     if (lead) {
       issues.push(`${label}: 유도·평가형 표현("${lead[0]}") — 결론을 전제하지 말고 사실·경위를 중립적으로 물으세요.`);

@@ -22,8 +22,8 @@ const HEADING_RE = /^[ ]{0,3}#{1,6}(?:[ \t]|(?=쟁점[ \t]*\d|신고|\[[IiＩｉ
 const ISSUE_SUSPECT_HEAD_RE = /쟁점[ \t]*\d+|\[[IiＩｉ]\d+\]/;
 const BLOCKQUOTE_PREFIX_RE = /^[ ]{0,3}(?:>[ \t]*)+/;
 const HTML_ISSUE_HEAD_RE = /^[ ]{0,3}<h[1-6]\b[^>]*>[^\n]*(?:쟁점[ \t]*\d+|\[[IiＩｉ]\d+\])/i;
-const NON_HEADING_ISSUE_RE = /^[ ]{0,3}(?:(?:[-*+][ \t]+|\d+[.)][ \t]+)?(?:\*{1,3}[^*\n]*(?:쟁점[ \t]*\d+[ \t]*[:：]|\[[IiＩｉ]\d+\])[^*\n]*\*{1,3}|_{1,3}[^_\n]*(?:쟁점[ \t]*\d+[ \t]*[:：]|\[[IiＩｉ]\d+\])[^_\n]*_{1,3})[ \t]*$|(?:[-*+][ \t]+|\d+[.)][ \t]+)?쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[[IiＩｉ]\d+\])/;
-const LIST_ISSUE_CAND_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d+[.)][ \t]+)\[([IiＩｉ]\d+)\]/;
+const PLAIN_NON_HEADING_ISSUE_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d+[.)][ \t]+)?쟁점[ \t]*\d+[ \t]*[:：]/;
+const PLAIN_ID_LINE_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d+[.)][ \t]+)?\[([IiＩｉ]\d+)\]/;
 const FENCE_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 // 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([I​2] 쟁점 숨김 우회 차단)
 const ZERO_WIDTH_RE = /[\p{Cf}\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
@@ -56,6 +56,25 @@ function readUtf8(file, what) {
 
 const cells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
 const squash = (s) => s.replace(/\s+/g, '');
+const MATRIX_HEAD_SQUASHED = squash(MATRIX_HEAD.join('|'));
+
+function stripInlineMd(s) {
+  let out = s;
+  for (let i = 0; i < 4; i += 1) {
+    const nxt = out
+      .replace(/`([^`\n]+)`/g, '$1')
+      .replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1')
+      .replace(/___([^_\n]+)___/g, '$1')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .replace(/~~([^~\n]+)~~/g, '$1')
+      .replace(/(?<!\*)\*(?![*\s])([^\s*](?:[^*\n]*[^\s*])?)\*(?!\*)/g, '$1')
+      .replace(/(?<![A-Za-z0-9_])_(?![_\s])([^\s_](?:[^_\n]*[^\s_])?)_(?![A-Za-z0-9_])/g, '$1');
+    if (nxt === out) break;
+    out = nxt;
+  }
+  return out;
+}
 
 // 대조표의 쟁점 목록과 형식 오류
 export function parseMatrix(text) {
@@ -68,6 +87,17 @@ export function parseMatrix(text) {
   let fenceStart = 0;
   const heads = [];
   const listIssueCands = [];
+  const matrixHeadLines = [];
+  const issueStarts = [];
+  const checkNonHeading = (target, idx, trimmed) => {
+    const plain = stripInlineMd(target);
+    if (PLAIN_NON_HEADING_ISSUE_RE.test(plain) || HTML_ISSUE_HEAD_RE.test(target)) {
+      errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${trimmed}`);
+      return;
+    }
+    const lm = plain.match(PLAIN_ID_LINE_RE);
+    if (lm) listIssueCands.push({ lineNo: idx + 1, rawId: lm[1], trimmed, idx });
+  };
   lines.forEach((rawLine, idx) => {
     ZERO_WIDTH_RE.lastIndex = 0;
     if (ZERO_WIDTH_RE.test(rawLine)) {
@@ -96,31 +126,27 @@ export function parseMatrix(text) {
       }
       return;
     }
+    const unqTrim = line.replace(BLOCKQUOTE_PREFIX_RE, '').trim();
+    if (unqTrim.startsWith('|') && squash(cells(unqTrim).join('|')) === MATRIX_HEAD_SQUASHED) {
+      matrixHeadLines.push(idx);
+    }
     if (!HEADING_RE.test(line)) {
       if (trimmed.startsWith('>')) {
         const unq = line.replace(BLOCKQUOTE_PREFIX_RE, '');
-        if ((HEADING_RE.test(unq) && ISSUE_SUSPECT_HEAD_RE.test(unq))
-          || ISSUE_HEAD_RE.test(unq)
-          || NON_HEADING_ISSUE_RE.test(unq)
-          || HTML_ISSUE_HEAD_RE.test(unq)) {
+        if ((HEADING_RE.test(unq) && ISSUE_SUSPECT_HEAD_RE.test(unq)) || ISSUE_HEAD_RE.test(unq)) {
           errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${trimmed}`);
-        } else {
-          const lm = unq.match(LIST_ISSUE_CAND_RE);
-          if (lm) listIssueCands.push({ lineNo: idx + 1, rawId: lm[1], trimmed, idx });
+        } else if (!unq.trim().startsWith('|')) {
+          checkNonHeading(unq, idx, trimmed);
         }
       } else if (!trimmed.startsWith('|') && !/^(?: {4}|\t)/.test(line)) {
-        if (NON_HEADING_ISSUE_RE.test(line) || HTML_ISSUE_HEAD_RE.test(line)) {
-          errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${trimmed}`);
-        } else {
-          const lm = line.match(LIST_ISSUE_CAND_RE);
-          if (lm) listIssueCands.push({ lineNo: idx + 1, rawId: lm[1], trimmed, idx });
-        }
+        checkNonHeading(line, idx, trimmed);
       }
       return;
     }
     heads.push(idx);
     const m = line.match(ISSUE_HEAD_RE);
     if (m) {
+      issueStarts.push(idx);
       if (issues.has(m[1])) issues.get(m[1]).lines.push(idx + 1);
       else issues.set(m[1], { title: m[2], lines: [idx + 1], start: idx });
     } else if (ISSUE_SUSPECT_HEAD_RE.test(line)) {
@@ -144,6 +170,21 @@ export function parseMatrix(text) {
   if (!issues.size && !errors.length) {
     errors.push('대조표에서 「#### 쟁점 N: [I1] 제목」 형식의 쟁점 제목을 찾지 못했습니다.');
   }
+  const ownedMatrixHeads = new Set();
+  for (const start of issueStarts) {
+    const end = heads.find((h) => h > start) ?? lines.length;
+    const block = lines.slice(start + 1, end);
+    const headAt = block.findIndex((l) => l.replace(ZERO_WIDTH_RE, '').replace(UNICODE_HSPACE_RE, ' ').trim().startsWith('|'));
+    if (headAt >= 0) {
+      const headLine = block[headAt].replace(ZERO_WIDTH_RE, '').replace(UNICODE_HSPACE_RE, ' ');
+      if (squash(cells(headLine).join('|')) === MATRIX_HEAD_SQUASHED) ownedMatrixHeads.add(start + 1 + headAt);
+    }
+  }
+  for (const tblIdx of matrixHeadLines) {
+    if (!ownedMatrixHeads.has(tblIdx)) {
+      errors.push(`${tblIdx + 1}번째 줄: 쟁점 제목(「#### 쟁점 N: [I1] 제목」) 없이 4열 대조표가 나왔습니다.`);
+    }
+  }
   for (const [id, issue] of issues) {
     if (issue.lines.length > 1) {
       errors.push(`[${id}] 쟁점 ID가 대조표에 두 번 이상 나옵니다(${issue.lines.join(', ')}번째 줄).`);
@@ -156,7 +197,7 @@ export function parseMatrix(text) {
       errors.push(`[${id}] 아래에 4열 대조표가 없음(머리글: | ${MATRIX_HEAD.join(' | ')} |).`);
       continue;
     }
-    if (squash(cells(block[headAt]).join('|')) !== squash(MATRIX_HEAD.join('|'))) {
+    if (squash(cells(block[headAt]).join('|')) !== MATRIX_HEAD_SQUASHED) {
       errors.push(`[${id}] 대조표 머리글이 다릅니다. 「| ${MATRIX_HEAD.join(' | ')} |」 4열로 쓰세요.`);
       continue;
     }
