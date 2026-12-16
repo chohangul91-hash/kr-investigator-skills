@@ -65,8 +65,9 @@ const SINGLE_QUOTE_SPAN_RE = /'([^'\n]{2,})'|‘([^‘’\n]{2,})’|『([^『�
 const DOC_LAW_NAME_RE = /(?:규정|규칙|법률?|시행령|시행규칙|조례|지침|내규|세칙|요강|준칙|강령|예규|훈령|고시|매뉴얼|지침서|보고서|계획서|신고서|진술서|확인서|조서|소명서|의견서|경위서|결과서|통지서|요구서|요청서|결정서|처분서|계약서|협약서|각서|서약서|공문|회의록|녹취록|대조표|편람|안내서|기준)$/;
 const NON_SPEECH_PRED_RE = /^[ \t]*(?:판단|규정|정의|분류|평가|해석|볼[ \t]*수|보[았인]|본다|여[겨기]|불[리려]|칭[하해]|명명|일컫|간주|인식|지칭)/;
 const NON_SPEECH_NOUN_RE = /^[ \t]*(?:쟁점|요건|개념|유형|사유|항목|제목|명칭|기준|원칙|행위|용어|표현은|분류|범주|정의|규정|조항|혐의|의혹|문제|사안|사건|단어)/;
-const SPEECH_VERB_RE = /(?:말|발언|소리|고성|폭언|지시|외치|외쳤|욕(?:했|한|하|설)|따졌|따진|따지|다그쳤|다그친|윽박질렀|윽박지른|꾸짖었|꾸짖은|답변|답했|진술|주장|적시|전했|전한|물었|물은|요구|언급|표현|보냈|보낸|적었|적은|협박|비난|모욕|질책|호통|통보|기재|적혀|적힌|반박|해명|부인|인정|확인|들었|들은|질렀|지른|문자|메시지|연락|했|하였|함|한다(?=[ \t,.]|$))/;
+const SPEECH_VERB_RE = /(?:말|발언|소리|고성|폭언|지시|외치|외쳤|외치신|외치셨|욕(?:했|한|하|설)|따졌|따진|따지|다그쳤|다그친|다그치|윽박질렀|윽박지른|윽박지르|꾸짖었|꾸짖은|꾸짖으|답변|답했|답하|진술|주장|적시|전했|전한|전하|물었|물은|물으|요구|언급|표현|보냈|보낸|보내신|보내셨|적었|적은|적으신|적으셨|협박|비난|모욕|질책|호통|통보|기재|적혀|적힌|반박|해명|부인|인정|확인|들었|들은|들으|질렀|지른|지르신|지르셨|문자|메시지|연락|했|하였|하신|하셨|하십|하세요|하시|함|한다(?=[ \t,.]|$))/;
 const SPEECH_NOUN_RE = /^[ \t]*(?:말|발언|소리|고성|폭언|지시|요구|연락|메시지|문자|표현|문구|내용|진술|답변|주장|취지|협박|언급|통보)/;
+const CLOSE_EMPH_PREFIX_RE = /^(?:(?:\*+|_+|~~|`)[ \t]*){1,4}/;
 // 법령·규정 약칭 정의: 「… 규정」(이하 "조사규정"이라 한다 / 이라 함 / 이라고 한다)
 const ALIAS_QUOTE_RE = /(?:이하[ \t]*(?:["“][^"“”\n]{1,30}["”]|['‘][^'‘’\n]{1,30}['’])[ \t]*이?라고?[ \t]*(?:한다|함)|약칭[ \t]*(?:["“][^"“”\n]{1,30}["”]|['‘][^'‘’\n]{1,30}['’])(?:[ \t]*이?라고?[ \t]*(?:한다|함))?)/g;
 // SKILL.md가 제시한 표준 고정 문구(사건 원문 직접 인용이 아님)
@@ -76,8 +77,25 @@ const UNSURE_RE = /\[(?:확인 필요|보강 확인 필요|적용 조항 확인 
 const UNSURE_DATE_RE = /\[(?:확인 필요|보강 확인 필요)/;
 const SECTION_TITLE_PAT = String.raw`(?:사건\s*개요|진술\s*대조(?:표)?|대조표|확인된\s*사실|쟁점별(?:\s*판단|\s*정리|\s*검토)?|판단(?:[ \t]*(?:및|과)[ \t]*결론)?|결론|조치(?:[ \t]*(?:사항|의견|방향|계획))?)`;
 const MAJOR_SECTION_RE = new RegExp(`^(?:[ⅠⅡⅢⅣⅤ]\\.|(?:I{1,3}|IV|V)\\.|(?:[1-5]\\.[ \\t]*)?${SECTION_TITLE_PAT})`);
-const IMP_NEGATE_RE = /(?:해당\s*(?:사항\s*)?없(?:음(?![가-힣])|다|습니다)|별도(?:의)?[ \t]*(?:제도개선[ \t]*)?(?:(?:권고|사항|조치|의견|내용)[ \t]*){0,2}(?:은|는|이|가)?[ \t]*없(?:음|다|습니다|으며|고|\.)|생략|권고\s*없(?:음(?![가-힣])|다|습니다)|(?:권고|병행|실시|해당)하지\s*않|(?:필요(?:하지|치)|요하지)\s*않(?:음(?![가-힣])|는?다|습니다|으며|고|\.)|아니[요오](?![가-힣])|미병행|미실시|불필요|대상[이]?\s*아니|(?:제도개선(?:[ \t]*권고(?:[ \t]*사항)?)?)[ \t]*(?:[:：]|은|는|이|가)?[ \t]*없(?:음(?![가-힣])|다|습니다|\.))/;
-const IMP_BARE_NEG_RE = /^(?:없(?:음|다|습니다)?|해당\s*(?:사항\s*)?없(?:음|다|습니다)?|생략|아니[요오]|미병행|미실시|불필요|n\/a|none|-+)[ \t.]*$/i;
+const NEG_EOP_END = String.raw`(?:음(?![가-힣])|다|습니다|으며|고|\.(?!\d)|$)`;
+const NEG_ANH_END = String.raw`(?:음(?![가-힣])|는?다|습니다|으며|고|기로|\.(?!\d)|$)`;
+const NEG_ANI_END = String.raw`(?:함(?![가-힣])|한?다|합니다|하며|하고|하기로|\.(?!\d)|$)`;
+const IMP_NEGATE_RE = new RegExp([
+  String.raw`해당\s*(?:사항\s*)?없${NEG_EOP_END}`,
+  String.raw`별도(?:의|로)?[ \t]*(?:제도개선[ \t]*)?(?:(?:권고|사항|조치|의견|내용|방안)[ \t]*){0,2}(?:은|는|이|가)?[ \t]*없${NEG_EOP_END}`,
+  String.raw`생략(?:함|한다|합니다)?(?![가-힣])`,
+  String.raw`권고\s*없${NEG_EOP_END}`,
+  String.raw`(?:권고|병행|실시|시행|해당|검토|마련|제시|제안|수립|추진|포함|부과)하지\s*(?:않${NEG_ANH_END}|아니${NEG_ANI_END})`,
+  String.raw`(?:제도개선|권고|별도)[^\n:：]{0,24}(?:두|하|내|내리|남기)지\s*(?:않${NEG_ANH_END}|아니${NEG_ANI_END})`,
+  String.raw`필요(?:가|는|은)?\s*없${NEG_EOP_END}`,
+  String.raw`(?:필요(?:하지|치)|요하지)\s*(?:않${NEG_ANH_END}|아니${NEG_ANI_END})`,
+  String.raw`아니[요오](?![가-힣])`,
+  String.raw`(?:미병행|미실시|미시행)(?:함|임|이다|입니다)?(?![가-힣])`,
+  String.raw`불필요(?:함|하(?:다|ㅂ니다|며|고)|합니다)?(?![가-힣])`,
+  String.raw`대상(?:[이은는])?\s*(?:아니(?:ㅁ(?![가-힣])|다|ㅂ니다|며|고|므로|라(?=[ \t,.]|$)|$)|아님(?![가-힣]))`,
+  String.raw`(?:제도개선(?:[ \t]*권고(?:[ \t]*(?:사항|안))?)?)[ \t]*(?:[:：]|은|는|이|가)?[ \t]*없${NEG_EOP_END}`,
+].join('|'));
+const IMP_BARE_NEG_RE = /^(?:없(?:음|다|습니다)?|해당\s*(?:사항\s*)?없(?:음|다|습니다)?|생략|아니[요오]|미병행|미실시|미시행|불필요|n\/a|none|-+)[ \t.]*$/i;
 const BARE_IMP_LABEL_RE = /^[-*• \t*]*(?:제도개선(?:[ \t]*권고(?:[ \t]*사항)?)?)[ \t*]*[:：]?[ \t]*$/;
 const FENCE_DELIM_RE = /^[ ]{0,3}(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+-]*[ \t]*$/;
 // 판단 전 구간에서 혐의를 단정하는 표현(예시 수준. 사람 확인을 대신하지 못함)
@@ -124,9 +142,12 @@ function isValidDate(y, m, d) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
-// 글 속 연월일 날짜(기간의 끝 날짜·2자리 연도·전각 숫자 포함, 연도 경계 보정 및 달력상 불가능한 날짜 감지) → [{ key, md, raw, from, to, invalid }]
+const FW_DATE_CHARS_RE = /[０-９．－／～]/g;
+const normalizeDateChars = (s) => normalizeHorizSpace(s).replace(FW_DATE_CHARS_RE, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+
+// 글 속 연월일 날짜(기간의 끝 날짜·2자리 연도·전각 숫자/구분자 포함, 연도 경계 보정 및 달력상 불가능한 날짜 감지) → [{ key, md, raw, from, to, invalid }]
 function findDates(text) {
-  const srcText = normalizeHorizSpace(text).replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  const srcText = normalizeDateChars(text);
   const out = [];
   const covered = [];
   const pushDate = (y, m, d, raw, from, allowInvalid) => {
@@ -206,7 +227,7 @@ function findDates(text) {
 
 const REG_PRED_RE = /^[ \t]*(?:규정|정의|명시|정하|정해|정함|정한다|열거|예시)/;
 function isSpeechQuoteTail(afterRaw, excludeRegPred = false) {
-  const after = afterRaw.slice(0, 34).split(/[.?!。\n]/)[0];
+  const after = afterRaw.slice(0, 44).split(/[.?!。\n]/)[0].replace(CLOSE_EMPH_PREFIX_RE, '');
   const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|이?라(?=[ \t])|(?:며|면서)(?=[ \t,.]|$)|하고(?=[ \t])|고(?=[ \t])|는(?=[ \t]))/);
   if (!p) return false;
   const particle = p[1];
@@ -322,14 +343,15 @@ export function loadSources(files) {
       throw new UsageError(`"${file}" 에 같은 번호가 여러 줄에 있습니다(${[...new Set(dup)].join(', ')}). 위조되었거나 손으로 고친 색인본일 수 있습니다.`);
     }
     // 연도까지 적힌 날짜를 뺀 나머지 글에서만 연도 없는 날짜를 찾는다
+    const dateText = normalizeDateChars(text);
     let rest = '';
     let pos = 0;
-    for (const d of findDates(text)) {
+    for (const d of findDates(dateText)) {
       if (!d.invalid) dates.add(d.key);
-      if (d.from >= pos) rest += `${text.slice(pos, d.from)} `;
+      if (d.from >= pos) rest += `${dateText.slice(pos, d.from)} `;
       pos = Math.max(pos, d.to);
     }
-    rest += text.slice(pos);
+    rest += dateText.slice(pos);
     for (const d of rest.matchAll(MONTH_DAY_RE)) monthDays.add(`${Number(d[1])}-${Number(d[2] ?? d[3])}`);
     sources.set(prefix, { file, lines });
   }
@@ -378,7 +400,7 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
     const cleanRaw = stripZeroWidth(raw);
     const normRaw = normalizeHorizSpace(cleanRaw);
     if (kinds[idx] === 'front'
-      && !citationTokens(unwrapCode(cleanRaw)).length
+      && !citationTokens(unwrapCode(normRaw)).length
       && !HEADING_RE.test(normRaw)
       && !VERDICT_LINE_RE.test(cleanFixedLine(normRaw))
       && !ACTION_LINE_RE.test(cleanFixedLine(normRaw))) return;
@@ -414,7 +436,7 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
 
     // 1. 근거 번호 실존(인라인 백틱으로 감싼 위조 번호·비표준 유사 표기 포함, 제목 줄도 점검)
     const cited = [];
-    const tokens = citationTokens(rawTextLine);
+    const tokens = citationTokens(textLine);
     if (kinds[idx] === 'fence' && tokens.length) fencedCite = true;
     for (const badTok of findLookalikeMarkers(rawTextLine)) {
       issues.push(`${at}: ${badTok} 근거 번호와 비슷한 비표준 표기(전각 괄호·기호·띄어쓰기 등) — 표준 근거 번호([S001], [신고-S001])로 고치세요`);

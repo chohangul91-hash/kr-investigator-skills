@@ -18,8 +18,8 @@ const PREFIX_RE = new RegExp(`^${PREFIX_PAT}$`);
 const CITE_TOKEN = String.raw`\[(?:${PREFIX_PAT}-)?S\d+(?:[ \t]*[,~∼～\-–][ \t]*(?:${PREFIX_PAT}-)?S?\d+)*\]`;
 const ID_ELEMENT_RE = new RegExp(String.raw`(?:(${PREFIX_PAT})-)?S?(\d+)`, 'g');
 const EXISTING_LINE_CITE_RE = new RegExp(`^[ \\t]*${CITE_TOKEN}`);
-const LINE_CITE_RE = new RegExp(`^([ \\t]*)${CITE_TOKEN}[ \\t]?`, 'gm');
-const INLINE_CITE_RE = new RegExp(`[ \\t]*${CITE_TOKEN}`, 'g');
+const LINE_CITE_RE = new RegExp(`^([ \\t\\p{Zs}]*)${CITE_TOKEN}[ \\t\\p{Zs}]?`, 'gmu');
+const INLINE_CITE_RE = new RegExp(`[ \\t\\p{Zs}]*${CITE_TOKEN}`, 'gu');
 const ANY_CITE_BLOCK_RE = new RegExp(CITE_TOKEN, 'g');
 const HAS_CITE_BLOCK_RE = new RegExp(CITE_TOKEN);
 const EXACT_CITE_TOKEN_RE = new RegExp(`^${CITE_TOKEN}$`);
@@ -167,13 +167,13 @@ export function normalizeHorizSpace(s) {
   return String(s || '').replace(UNICODE_HSPACE_RE, ' ');
 }
 
-// 줄마다 들어 있는 [S…] 표식(코드 블록·머리말 포함, 제로폭·C0 제어문자 우회 포함). line 은 1부터
+// 줄마다 들어 있는 [S…] 표식(코드 블록·머리말 포함, 제로폭·C0 제어문자·비ASCII 수평 공백 우회 포함). line 은 1부터
 export function findIdMarkers(text) {
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
   const found = [];
   lines.forEach((rawLine, idx) => {
-    const line = stripZeroWidth(rawLine);
+    const line = normalizeHorizSpace(stripZeroWidth(rawLine));
     const lead = line.match(/^[ \t]*/)[0].length;
     for (const m of line.matchAll(ANY_CITE_BLOCK_RE)) {
       found.push({ line: idx + 1, kind: kinds[idx], leading: m.index === lead, token: m[0], ids: tokenIds(m[0]) });
@@ -192,13 +192,13 @@ export function citationTokens(line) {
   return [...String(line).matchAll(ANY_CITE_BLOCK_RE)].map((m) => ({ token: m[0], index: m.index }));
 }
 
-// 한 줄 안의 표준 표식과 비슷한 비표준 표기들(［신고-S999］, [신고-S001，S999], [신고-S001; S999], [1신고-S999], NBSP 등)
+// 한 줄 안의 표준 표식과 비슷한 비표준 표기들(［신고-S999］, [신고-S001，S999], [신고-S001; S999], [1신고-S999] 등)
 // 닫힌 괄호 토큰 단위로 먼저 자른 뒤 검사해 닫히지 않은 대괄호 입력에서도 선형 시간을 보장한다
 export function findLookalikeMarkers(line) {
   const out = [];
   for (const m of String(line).matchAll(BRACKET_CAND_RE)) {
     const tok = m[0];
-    if (LOOKALIKE_CITE_EXACT_RE.test(tok) && !EXACT_CITE_TOKEN_RE.test(tok)) out.push(tok);
+    if (LOOKALIKE_CITE_EXACT_RE.test(tok) && !EXACT_CITE_TOKEN_RE.test(normalizeHorizSpace(tok))) out.push(tok);
   }
   return out;
 }
@@ -281,13 +281,13 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
   for (const lineNo of new Set(body.map((m) => m.line))) {
     const rawLine = rawLines[lineNo - 1];
     const rawTokens = [...rawLine.matchAll(ANY_CITE_BLOCK_RE)].map((x) => x[0]);
-    const cleanTokens = [...stripZeroWidth(rawLine).matchAll(ANY_CITE_BLOCK_RE)].map((x) => x[0]);
+    const cleanTokens = [...normalizeHorizSpace(stripZeroWidth(rawLine)).matchAll(ANY_CITE_BLOCK_RE)].map((x) => x[0]);
     if (rawTokens.length !== cleanTokens.length || rawTokens.some((t, i) => t !== cleanTokens[i])) {
       hiddenMarkerLines.push(lineNo);
     }
   }
   if (hiddenMarkerLines.length) {
-    return `표식 안에 보이지 않는 제어문자가 들어 있습니다: ${formatLines(hiddenMarkerLines)}. `
+    return `표식 안에 보이지 않는 제어문자·비표준 공백이 들어 있습니다: ${formatLines(hiddenMarkerLines)}. `
       + '위조되었거나 손상된 색인본일 수 있어 색인하지 않았습니다.';
   }
   const seen = new Map();
@@ -369,7 +369,7 @@ export function stripSentenceIds(text) {
   return lines.map((line, idx) => {
     if (kinds[idx] !== 'body') return line;
     const cleaned = line.replace(/\[[^\]\n]{1,80}\]/g, (tok) => {
-      const plain = stripZeroWidth(tok);
+      const plain = normalizeHorizSpace(stripZeroWidth(tok));
       return plain !== tok && EXACT_CITE_TOKEN_RE.test(plain) ? plain : tok;
     });
     return cleaned.replace(LINE_CITE_RE, '$1').replace(INLINE_CITE_RE, '');

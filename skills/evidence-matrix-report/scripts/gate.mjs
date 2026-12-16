@@ -20,7 +20,10 @@ const MATRIX_HEAD = ['핵심 사실(일시·행위)', '신고인·참고인 진�
 const ISSUE_HEAD_RE = /^[ ]{0,3}#{2,6}[ \t]*쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[(I\d+)\][ \t]*(\S.*?)[ \t]*$/;
 const HEADING_RE = /^[ ]{0,3}#{1,6}(?:[ \t]|(?=쟁점[ \t]*\d|신고|\[[IiＩｉ]\d+\]|\*\*))/;
 const ISSUE_SUSPECT_HEAD_RE = /쟁점[ \t]*\d+|\[[IiＩｉ]\d+\]/;
-const NON_HEADING_ISSUE_RE = /^[ ]{0,3}(?:(?:[-*+][ \t]+|\d+\.[ \t]+)?\*\*[^*\n]*\[[IiＩｉ]\d+\][^*\n]*\*\*[ \t]*$|(?:[-*+][ \t]+)?쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[[IiＩｉ]\d+\])/;
+const BLOCKQUOTE_PREFIX_RE = /^[ ]{0,3}(?:>[ \t]*)+/;
+const HTML_ISSUE_HEAD_RE = /^[ ]{0,3}<h[1-6]\b[^>]*>[^\n]*(?:쟁점[ \t]*\d+|\[[IiＩｉ]\d+\])/i;
+const NON_HEADING_ISSUE_RE = /^[ ]{0,3}(?:(?:[-*+][ \t]+|\d+[.)][ \t]+)?(?:\*{1,3}[^*\n]*(?:쟁점[ \t]*\d+[ \t]*[:：]|\[[IiＩｉ]\d+\])[^*\n]*\*{1,3}|_{1,3}[^_\n]*(?:쟁점[ \t]*\d+[ \t]*[:：]|\[[IiＩｉ]\d+\])[^_\n]*_{1,3})[ \t]*$|(?:[-*+][ \t]+|\d+[.)][ \t]+)?쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[[IiＩｉ]\d+\])/;
+const LIST_ISSUE_CAND_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d+[.)][ \t]+)\[([IiＩｉ]\d+)\]/;
 const FENCE_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 // 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([I​2] 쟁점 숨김 우회 차단)
 const ZERO_WIDTH_RE = /[\p{Cf}\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
@@ -64,6 +67,7 @@ export function parseMatrix(text) {
   let fenceLen = 0;
   let fenceStart = 0;
   const heads = [];
+  const listIssueCands = [];
   lines.forEach((rawLine, idx) => {
     ZERO_WIDTH_RE.lastIndex = 0;
     if (ZERO_WIDTH_RE.test(rawLine)) {
@@ -93,8 +97,24 @@ export function parseMatrix(text) {
       return;
     }
     if (!HEADING_RE.test(line)) {
-      if (!trimmed.startsWith('|') && !trimmed.startsWith('>') && !/^(?: {4}|\t)/.test(line) && NON_HEADING_ISSUE_RE.test(line)) {
-        errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${trimmed}`);
+      if (trimmed.startsWith('>')) {
+        const unq = line.replace(BLOCKQUOTE_PREFIX_RE, '');
+        if ((HEADING_RE.test(unq) && ISSUE_SUSPECT_HEAD_RE.test(unq))
+          || ISSUE_HEAD_RE.test(unq)
+          || NON_HEADING_ISSUE_RE.test(unq)
+          || HTML_ISSUE_HEAD_RE.test(unq)) {
+          errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${trimmed}`);
+        } else {
+          const lm = unq.match(LIST_ISSUE_CAND_RE);
+          if (lm) listIssueCands.push({ lineNo: idx + 1, rawId: lm[1], trimmed, idx });
+        }
+      } else if (!trimmed.startsWith('|') && !/^(?: {4}|\t)/.test(line)) {
+        if (NON_HEADING_ISSUE_RE.test(line) || HTML_ISSUE_HEAD_RE.test(line)) {
+          errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${trimmed}`);
+        } else {
+          const lm = line.match(LIST_ISSUE_CAND_RE);
+          if (lm) listIssueCands.push({ lineNo: idx + 1, rawId: lm[1], trimmed, idx });
+        }
       }
       return;
     }
@@ -107,6 +127,17 @@ export function parseMatrix(text) {
       errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${trimmed}`);
     }
   });
+  for (const cand of listIssueCands) {
+    const candId = cand.rawId.replace(/[Ｉｉ]/g, 'I').toUpperCase();
+    let nxt = '';
+    for (let j = cand.idx + 1; j < lines.length; j += 1) {
+      const c = lines[j].replace(ZERO_WIDTH_RE, '').replace(UNICODE_HSPACE_RE, ' ').replace(BLOCKQUOTE_PREFIX_RE, '').trim();
+      if (c) { nxt = c; break; }
+    }
+    if (!issues.has(candId) || nxt.startsWith('|')) {
+      errors.push(`${cand.lineNo}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${cand.trimmed}`);
+    }
+  }
   if (inFence) {
     errors.push(`${fenceStart}번째 줄: 닫히지 않은 코드 블록(\`\`\`/~~~)이 있습니다.`);
   }

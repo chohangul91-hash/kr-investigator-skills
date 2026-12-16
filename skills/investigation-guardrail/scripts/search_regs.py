@@ -199,7 +199,16 @@ REL_REF_RE = re.compile(
     + r'|(?P<ho>(?:같은[ \t]*호|동[ \t]*호))' + REL_TAIL_PAT
     + r')'
 )
-INLINE_MD_RE = re.compile(r'`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__')
+INLINE_MD_RE = re.compile(
+    r'`([^`\n]+)`'
+    r'|\*\*\*([^*\n]+)\*\*\*'
+    r'|___([^_\n]+)___'
+    r'|\*\*([^*\n]+)\*\*'
+    r'|__([^_\n]+)__'
+    r'|~~([^~\n]+)~~'
+    r'|(?<!\*)\*(?![*\s])([^\s*](?:[^*\n]*[^\s*])?)\*(?!\*)'
+    r'|(?<![A-Za-z0-9_])_(?![_\s])([^\s_](?:[^_\n]*[^\s_])?)_(?![A-Za-z0-9_])'
+)
 WRAP_PAIRS = (('「', '」'), ('『', '』'), ('《', '》'), ('<', '>'), ('〈', '〉'), ('【', '】'), ('"', '"'), ('“', '”'), ("'", "'"), ('‘', '’'))
 # 인용 앞을 살펴보는 범위(긴 「법령명」과 괄호 개정 표기까지 들어가도록)
 PREFIX_WINDOW = 96
@@ -331,11 +340,8 @@ def nfc(s):
 
 
 def unwrap_inline_md(text):
-    for _ in range(3):
-        nxt = INLINE_MD_RE.sub(
-            lambda m: m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3)),
-            text,
-        )
+    for _ in range(4):
+        nxt = INLINE_MD_RE.sub(lambda m: next(g for g in m.groups() if g is not None), text)
         if nxt == text:
             break
         text = nxt
@@ -1069,6 +1075,13 @@ def norm_title(s):
     return re.sub(r'\s+', '', (s or '').replace('（', '(').replace('）', ')'))
 
 
+def match_title_after(draft_text, pos):
+    t = TITLE_AFTER_RE.match(draft_text, pos)
+    if t and t.group(2) and NON_BRACKET_TITLE_RE.match(t.group(2).strip()):
+        return None, ''
+    return t, ((t.group(1) or t.group(2)) if t else '')
+
+
 def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
     # 같은 조 번호가 여럿이면(예: 복수 부칙) 제목·부칙 연혁 태그가 맞는 조문이 있어야 [OK], 항·호·상대 참조도 일치 후보군에서 확인한다
     draft_text = unwrap_inline_md(nfc(draft_text))
@@ -1081,6 +1094,19 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
     def add(items, item):
         if item not in items:
             items.append(item)
+
+    def resolve_title_candidates(candidates, label, t, t_title):
+        if t and not NON_TITLE_PAREN_RE.match(t_title.strip()):
+            titled = [a for a in candidates if a['title']]
+            if titled:
+                wanted = norm_title(t_title)
+                matched = [a for a in titled if norm_title(a['title']) == wanted]
+                if not matched:
+                    reg_titles = ' / '.join(dict.fromkeys(f'"{a["title"]}"' for a in titled))
+                    add(title_mismatch, f'{label}({t_title}) → 등록 제목 {reg_titles}')
+                    return None
+                return matched
+        return candidates
 
     events = [('cite', m.start(), m) for m in CITE_RE.finditer(draft_text)]
     events.extend(('rel', m.start(), m) for m in REL_REF_RE.finditer(draft_text))
@@ -1102,20 +1128,32 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
                 init_h, init_o = last_ctx['h'], ''
             else:
                 init_h, init_o = '', ''
-            rel_items, _ = cited_items_with_end(draft_text, m.end(), init_h=init_h, init_o=init_o)
+            t, t_title = match_title_after(draft_text, m.end())
+            scan_pos = t.end() if t else m.end()
+            rel_items, _ = cited_items_with_end(draft_text, scan_pos, init_h=init_h, init_o=init_o)
+            rel_candidates = last_ctx['candidates']
+            title_ok = True
+            if last_ctx['kind'][0] in ('self', 'appendix') and rel_candidates and t and m.group('jo') and not m.group('johang'):
+                matched = resolve_title_candidates(rel_candidates, last_ctx['label'], t, t_title)
+                if matched is None:
+                    title_ok = False
+                else:
+                    rel_candidates = matched
+                    last_ctx['candidates'] = matched
             if rel_items:
                 last_ctx['h'], last_ctx['o'] = rel_items[-1][0], rel_items[-1][1]
-                if last_ctx['kind'][0] in ('self', 'appendix') and last_ctx['candidates']:
+                if last_ctx['kind'][0] in ('self', 'appendix') and rel_candidates:
                     for x in rel_items:
                         lbl = f"{last_ctx['label']} {item_label(x)}"
-                        add(found if any(has_item(a, x) for a in last_ctx['candidates']) else missing_items, lbl)
+                        if any(has_item(a, x) for a in rel_candidates):
+                            if title_ok:
+                                add(found, lbl)
+                        else:
+                            add(missing_items, lbl)
             continue
 
         no = f'제{m.group(1)}조의{m.group(2)}' if m.group(2) else f'제{m.group(1)}조'
-        t = TITLE_AFTER_RE.match(draft_text, m.end())
-        if t and t.group(2) and NON_BRACKET_TITLE_RE.match(t.group(2).strip()):
-            t = None
-        t_title = (t.group(1) or t.group(2)) if t else ''
+        t, t_title = match_title_after(draft_text, m.end())
         items, _ = cited_items_with_end(draft_text, t.end() if t else m.end())
         between = draft_text[prev_end:m.start()] if prev_end is not None else None
         inherited = False
@@ -1188,19 +1226,11 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
             add(deleted, label)
             last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o}
             continue
-        candidates = live
         # 제목을 함께 쓴 인용은 같은 번호 조문 중 제목이 일치하는 조문이 있어야 [OK]. 틀리면 [CHECK]에만 둔다("제5조(이하 같다)" 같은 관용 괄호는 제외)
-        if t and not NON_TITLE_PAREN_RE.match(t_title.strip()):
-            titled = [a for a in candidates if a['title']]
-            if titled:
-                wanted = norm_title(t_title)
-                matched = [a for a in titled if norm_title(a['title']) == wanted]
-                if not matched:
-                    reg_titles = ' / '.join(dict.fromkeys(f'"{a["title"]}"' for a in titled))
-                    add(title_mismatch, f'{label}({t_title}) → 등록 제목 {reg_titles}')
-                    last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o}
-                    continue
-                candidates = matched
+        candidates = resolve_title_candidates(live, label, t, t_title)
+        if candidates is None:
+            last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o}
+            continue
         last_ctx = {'kind': kind, 'label': label, 'candidates': candidates, 'h': cur_h, 'o': cur_o}
         for x, text in zip(items or [None], labels):
             add(found if x is None or any(has_item(a, x) for a in candidates) else missing_items, text)
@@ -1219,8 +1249,8 @@ def main():
     pv = sub.add_parser('verify')
     pv.add_argument('reg_file')
     pv.add_argument('draft_file')
-    pv.add_argument('--external', nargs='*', default=[], help='추가 허용 외부 법령명')
-    pv.add_argument('--name', nargs='*', default=[], help='등록 규정의 다른 이름(약칭)')
+    pv.add_argument('--external', action='append', nargs='*', default=[], help='추가 허용 외부 법령명(반복 지정 가능)')
+    pv.add_argument('--name', action='append', nargs='*', default=[], help='등록 규정의 다른 이름(약칭, 반복 지정 가능)')
     args = p.parse_args()
 
     if args.cmd == 'search' and args.k < 1:
@@ -1253,8 +1283,10 @@ def main():
             print()
     else:
         draft = read_utf8_file(args.draft_file)
+        extra_laws = tuple(nfc(x) for grp in args.external for x in grp)
+        extra_names = [nfc(x) for grp in args.name for x in grp]
         found, external, missing, unknown, title_mismatch, missing_items, deleted = verify_citations(
-            articles, draft, tuple(nfc(x) for x in args.external), reg_names(reg_text, [nfc(x) for x in args.name])
+            articles, draft, extra_laws, reg_names(reg_text, extra_names)
         )
         print(
             f'검증 완료: 확인된 조문 {len(found)}건, 외부 법령(검증 제외) {len(external)}건, '

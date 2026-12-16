@@ -9,26 +9,28 @@ import { fileURLToPath } from 'node:url';
 // 잘못·부당함 등 결론을 전제하는 표현은 인정·부인 병기 여부와 무관하게 원문에서 먼저 차단한다
 const PREMISE_LEADING_RE = /(잘못(?:을)?\s*인정|잘못(?:했|한\s*것)|부당하(?:게|지\s*않)|심각한\s*문제|당연히|명백히|부적절하지\s*않|갑질|가해(?:자|\s*행위)|비위\s*(?:행위|사실)|일삼(?:은|았|으셨|고|는)|저지른|저질렀)/;
 // 종결 어미 기반 유도 표현은 중립적 인정·부인 병기 구간을 제외한 뒤 검사한다
-const ENDING_LEADING_RE = /(인정하(?:시|십니)?(?:죠|지요|나요|잖아요)|(?:맞|않|아니)(?:죠|지요|잖아요)|(?:셨|었|았|했|였)잖아요|(?:한|하신|던진|보낸|말한)\s*(?:것이|것|거)\s*맞(?:습니까|나요|죠)|지\s*않(?:았|으셨)(?:습니까|나요|죠)|아니(?:었)?습니까|아닙니까|아닌가요)/;
+const ENDING_LEADING_RE = /(인정하(?:시|십니)?(?:죠|지요|나요|잖아요)|(?:맞|않|아니)(?:죠|지요|잖아요)|(?:셨|었|았|했|였)잖아요|(?:한|하신|던진|보낸|말한)\s*(?:것이|것|거)\s*맞(?:습니까|나요|죠)|지\s*않(?:았|으셨|으시)?(?:습니까|나요|죠)|아니(?:었|겠)?습니까|아니겠(?:나요|죠)|아닙니까|아닌가요)/;
 // 부인할 길을 함께 묻지 않은 「인정합니까?」, 부인·거짓말을 이미 정해 놓고 묻는 말, 사실이 아니라 생각을 묻는 말
 const ADMIT_ONLY_RE = /인정(?:합니까|하십니까|하세요|하시겠습니까)/;
 const PRESSING_RE = /(?:왜|계속(?:해서)?)\s*(?:그렇게\s*)?부인(?:만\s*)?(?:합니까|하(?:십니까|시나요|나요|세요|는|시는))|거짓말을?\s*(?:한|하신|하는|하시는)\s*(?:것(?!이?라)|이유|까닭|경위)/;
 const OPINION_RE = /어떻게\s*생각(?:합니까|하(?:십니까|시나요|나요|세요|시는지|는지))/;
-// 발언 인용부호(큰따옴표·작은따옴표·겹낫표) 단일 정의: 마스킹·출처·1문장 전제·2문장 전제가 같은 집합을 본다
-const ANY_QUOTE_PAT = String.raw`(?:["“][^"”\n]{2,}["”]|['‘][^'’\n]{2,}['’]|『[^『』\n]{2,}』)`;
+// 발언 인용부호(큰따옴표·작은따옴표·겹낫표·홑낫표) 단일 정의: 마스킹·출처·1문장 전제·2문장 전제가 같은 집합을 본다
+const ANY_QUOTE_PAT = String.raw`(?:["“][^"”\n]{2,}["”]|['‘][^'’\n]{2,}['’]|『[^『』\n]{2,}』|「[^「」\n]{2,}」)`;
+const CLOSE_EMPH_PAT = '(?:(?:\\*+|_+|~~|`)[ \\t]*){0,4}';
+const CLOSE_EMPH_PREFIX_RE = /^(?:(?:\*+|_+|~~|`)[ \t]*){1,4}/;
 const PREMISE_ACT_NOUN = String.raw`(?:말(?:씀)?|발언|표현|행동|행위|태도|지시|요구|연락|메시지|문자)`;
-const PREMISE_WHY_VERB = String.raw`(?:했|하였|하셨|하십|보냈|보내셨|보내|전송|적었|적으셨|말했|말하였|말씀하|지시했|지시하|소리쳤|소리치|외쳤|외치|지른|질렀)`;
-const PREMISE_REASON_VERB = String.raw`(?:하게\s*된|한|했던|하신|하셨던|보내게\s*된|보낸|보내신|적은|적으신|소리친|외친|지른)`;
+const PREMISE_WHY_VERB = String.raw`(?:했|하였|하셨|하십|보냈|보내셨|보내|전송|적었|적으셨|말했|말하였|말씀하|지시했|지시하|소리쳤|소리치|외쳤|외치|지른|질렀|지르셨|지르신)`;
+const PREMISE_REASON_VERB = String.raw`(?:하게\s*된|한|했던|하신|하셨던|보내게\s*된|보낸|보내신|적은|적으신|소리친|소리치신|외친|외치신|지른|지르신|말한|말씀하신)`;
 // 인용한 말을 실제로 했다고 정해 놓고 이유를 묻는 질문: 「"나가라"라고 말하게 된 이유는?」·「왜 "나가라"라고 말하였습니까?」. 들은 말·진술 내용·본인 요청 경위는 제외
 const QUOTE_PREMISE_RE = new RegExp(
-  `${ANY_QUOTE_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』]){0,20}?${PREMISE_REASON_VERB}\\s*(?:특별한\\s*|구체적인\\s*)?(?:이유|경위|까닭|목적|의도)`
+  `${ANY_QUOTE_PAT}${CLOSE_EMPH_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』「」]){0,20}?${PREMISE_REASON_VERB}\\s*(?:특별한\\s*|구체적인\\s*)?(?:이유|경위|까닭|목적|의도)`
 );
 const QUOTE_WHY_PREMISE_RE = new RegExp(
-  `(?:왜\\s*[^.?？!\\n]{0,40}${ANY_QUOTE_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』]){0,20}?${PREMISE_WHY_VERB}`
-  + `|${ANY_QUOTE_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』]){0,20}?왜\\s*[^.?？!\\n]{0,20}?${PREMISE_WHY_VERB})`
+  `(?:왜\\s*[^.?？!\\n]{0,40}${ANY_QUOTE_PAT}${CLOSE_EMPH_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』「」]){0,20}?${PREMISE_WHY_VERB}`
+  + `|${ANY_QUOTE_PAT}${CLOSE_EMPH_PAT}\\s*(?:이?라고|이?라는|고|는)\\s*(?:(?!들[은었]|진술|주장|신고|기재|답변|적[은힌]|요청|문의|질문|항의)[^.?？!\\n"“”『』「」]){0,20}?왜\\s*[^.?？!\\n]{0,20}?${PREMISE_WHY_VERB})`
 );
 // 인용부호 없이도 혐의 행위(폭언·고성·심부름·투척)를 사실로 전제한 채 「왜 …했습니까?」로 추궁하는 질문
-const UNQUOTED_PREMISE_WHY_RE = /왜\s*(?:[^.?？!\n]{0,40}?)(?:소리쳤|고성을\s*질렀|폭언(?:을|을\s*일삼)?\s*(?:했|하였|하셨)|욕설을\s*(?:했|하였|하셨)|사적\s*(?:심부름|업무)을\s*(?:시켰|지시)|심부름을\s*(?:시켰|지시)|집어\s*던졌|내던졌|(?:[을를]\s*)던졌)/;
+const UNQUOTED_PREMISE_WHY_RE = /왜\s*(?:[^.?？!\n]{0,40}?)(?:소리(?:쳤|치셨)|고성[을를]?\s*(?:질렀|지르셨)|폭언(?:[을를](?:\s*일삼)?)?\s*(?:했|하였|하셨)|욕설[을를]?\s*(?:했|하였|하셨)|사적\s*(?:심부름|업무)[을를]?\s*(?:시켰|시키셨|지시)|심부름[을를]?\s*(?:시켰|시키셨|지시)|집어\s*(?:던졌|던지셨)|내(?:던졌|던지셨)|(?:[을를]\s*)(?:던졌|던지셨))/;
 // 두 문장으로 나뉘었으나 일방 진술·신고서만으로 발언·지시·메시지를 전제해 이유를 추궁하는 질문
 const TWO_SENT_PREMISE_RE = new RegExp(
   `(?:신고서|진술서|참고인|진술)[^.?？!\\n]{0,60}${ANY_QUOTE_PAT}[^.?？!\\n]{0,60}[.?？!]\\s*`
@@ -52,7 +54,7 @@ const ANSWER_LINE_RE = /(?:^|\n)[ \t]*(?:답|답변|A)\s*[：:]/i;
 // 인정·부인, 맞음·아님 등 양쪽 선택지를 나란히 묻는 중립 구간
 const ASK_END = String.raw`(?:합니까|하(?:십니까|시나요|나요|세요|시겠습니까|시|십니|십)?)`;
 const ASK_OR = String.raw`[\s,，·/]+(?:(?:또는|아니면|혹은)\s*)?`;
-const DENY_FACT = String.raw`(?:아닙니까|없습니까|그렇지\s*않(?:습니까|으십니까|나요|은가요)|인정하지\s*않(?:습니까|으십니까|나요|은가요)|사실이\s*아닙니까|사실과\s*다(?:릅니까|르십니까|르나요|른가요|르세요))`;
+const DENY_FACT = String.raw`(?:아닙니까|없습니까|그렇지\s*않(?:습니까|으십니까|으시나요|나요|은가요)|인정하지\s*않(?:습니까|으십니까|으시나요|나요|은가요)|사실이\s*아닙니까|사실과\s*다(?:릅니까|르십니까|르나요|른가요|르세요))`;
 const NEUTRAL_ADMIT_DENY_SPAN_RE = new RegExp(
   `인정${ASK_END}${ASK_OR}(?:부인${ASK_END}|${DENY_FACT})`
   + `|부인${ASK_END}${ASK_OR}인정${ASK_END}`
@@ -69,10 +71,16 @@ const SINGLE_QUOTE_SPAN_RE = /'([^'\n]{2,})'|‘([^‘’\n]{2,})’|『([^『�
 const DOC_LAW_NAME_RE = /(?:규정|규칙|법률?|시행령|시행규칙|조례|지침|내규|세칙|요강|준칙|강령|예규|훈령|고시|매뉴얼|지침서|보고서|계획서|신고서|진술서|확인서|조서|소명서|의견서|경위서|결과서|통지서|요구서|요청서|결정서|처분서|계약서|협약서|각서|서약서|공문|회의록|녹취록|대조표|편람|안내서|기준)$/;
 const NON_SPEECH_PRED_RE = /^[ \t]*(?:판단|규정|정의|분류|평가|해석|볼[ \t]*수|보[았인]|본다|여[겨기]|불[리려]|칭[하해]|명명|일컫|간주|인식|지칭)/;
 const NON_SPEECH_NOUN_RE = /^[ \t]*(?:쟁점|요건|개념|유형|사유|항목|제목|명칭|기준|원칙|행위|용어|표현은|분류|범주|정의|규정|조항|혐의|의혹|문제|사안|사건|단어)/;
-const SPEECH_VERB_RE = /(?:말|발언|소리|고성|폭언|지시|외치|외쳤|욕(?:했|한|하|설)|따졌|따진|따지|다그쳤|다그친|윽박질렀|윽박지른|꾸짖었|꾸짖은|답변|답했|진술|주장|적시|전했|전한|물었|물은|요구|언급|표현|보냈|보낸|적었|적은|협박|비난|모욕|질책|호통|통보|기재|적혀|적힌|반박|해명|부인|인정|확인|들었|들은|질렀|지른|문자|메시지|연락|했|하였|함|한다(?=[ \t,.]|$))/;
+const SPEECH_VERB_RE = /(?:말|발언|소리|고성|폭언|지시|외치|외쳤|외치신|외치셨|욕(?:했|한|하|설)|따졌|따진|따지|다그쳤|다그친|다그치|윽박질렀|윽박지른|윽박지르|꾸짖었|꾸짖은|꾸짖으|답변|답했|답하|진술|주장|적시|전했|전한|전하|물었|물은|물으|요구|언급|표현|보냈|보낸|보내신|보내셨|적었|적은|적으신|적으셨|협박|비난|모욕|질책|호통|통보|기재|적혀|적힌|반박|해명|부인|인정|확인|들었|들은|들으|질렀|지른|지르신|지르셨|문자|메시지|연락|했|하였|하신|하셨|하십|하세요|하시|함|한다(?=[ \t,.]|$))/;
 const SPEECH_NOUN_RE = /^[ \t]*(?:말|발언|소리|고성|폭언|지시|요구|연락|메시지|문자|표현|문구|내용|진술|답변|주장|취지|협박|언급|통보)/;
 const SEPARATE_CLAUSE_RE = /(?:[.?!。]\s*|\n|(?:^|[\s,])(?:또|또한|별도로|그\s*밖에도|추가로|한편|이어서|그리고\s*(?:다른|별도|이후)))/;
-const ALL_QUOTES_RE = /"[^"\n]*"|“[^“”\n]*”|'[^'\n]*'|‘[^‘’\n]*’|『[^『』\n]*』/g;
+const ALL_QUOTES_RE = /"[^"\n]*"|“[^“”\n]*”|'[^'\n]*'|‘[^‘’\n]*’|『[^『』\n]*』|「([^「」\n]*)」/g;
+
+function maskNonDocQuotes(text, replacement) {
+  return text.replace(ALL_QUOTES_RE, (m, gCorner) => (
+    gCorner !== undefined && DOC_LAW_NAME_RE.test(gCorner.trim()) ? m : replacement
+  ));
+}
 
 function findSpeechQuoteSpans(text) {
   const spans = [];
@@ -84,7 +92,7 @@ function findSpeechQuoteSpans(text) {
     const inner = m[1] ?? m[2] ?? m[3] ?? m[4];
     if (m[4] !== undefined && DOC_LAW_NAME_RE.test(inner.trim())) continue;
     const end = m.index + m[0].length;
-    const after = maskedDbl.slice(end, end + 34).split(/[.?!。\n]/)[0];
+    const after = maskedDbl.slice(end, end + 44).split(/[.?!。\n]/)[0].replace(CLOSE_EMPH_PREFIX_RE, '');
     const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|이?라(?=[ \t])|(?:며|면서)(?=[ \t,.]|$)|하고(?=[ \t])|고(?=[ \t])|는(?=[ \t]))/);
     if (!p) continue;
     const particle = p[1];
@@ -124,7 +132,7 @@ function hasMissingQuoteSource(qBodyNoApos, unquoted) {
     const afterClauseStart = prev.end + (lastSep ? lastSep.index + lastSep[0].length : 0);
     const nextStop = qBodyNoApos.slice(cur.end).replace(KO_DATE_DOT_RE, '$1/$2/$3').search(/[.?!。\n]/);
     const clauseEnd = nextStop >= 0 ? cur.end + nextStop : qBodyNoApos.length;
-    const clauseUnquoted = qBodyNoApos.slice(afterClauseStart, clauseEnd).replace(ALL_QUOTES_RE, ' ');
+    const clauseUnquoted = maskNonDocQuotes(qBodyNoApos.slice(afterClauseStart, clauseEnd), ' ');
     if (!SOURCE_RE.test(clauseUnquoted)) return true;
   }
   return false;
@@ -137,9 +145,10 @@ const MEDIA_SRC = String.raw`(?:메신저|문자(?:\s*메시지)?|카카오톡|�
 const DOC_SRC_TAIL = String.raw`(?:에(?:는|서는|서|도)?|상(?:\s|으로)|[을를]\s*보면|의\s*(?:내용|발언|기재|진술))`;
 const MEDIA_SRC_TAIL = String.raw`(?:에\s*(?:따르면|의하면|기재된|기재되어|적힌|나온|첨부된)|에(?:는|서는)|에서\s*(?:확인|보면|나온)|[을를]\s*보면|상(?:\s|으로))`;
 const SUBMITTED_SRC = String.raw`제출된\s*(?:신고서|진술서|소명서|확인서|경위서|문답조서|조서|녹취록?|회의록|캡처|공문|첨부\s*\d*|조사\s*자료|관련\s*기록|기록|자료|증거|메신저|문자|카카오톡|이메일|영상|사진)`;
-const SOURCE_RE = new RegExp(`${DOC_SRC}\\s*${DOC_SRC_TAIL}|${MEDIA_SRC}\\s*${MEDIA_SRC_TAIL}|${SUBMITTED_SRC}`);
+const SRC_CLOSE = '(?:[」』"\'”’]|\\*{1,2}|_{1,2}|`){0,2}';
+const SOURCE_RE = new RegExp(`${DOC_SRC}${SRC_CLOSE}\\s*${DOC_SRC_TAIL}|${MEDIA_SRC}${SRC_CLOSE}\\s*${MEDIA_SRC_TAIL}|${SUBMITTED_SRC}`);
 // 2문장 전제 질문 예외: 객관 증거 출처일 때만 허용("메신저로 보냈다" 같은 행위 수단은 제외)
-const OBJ_EVIDENCE_RE = new RegExp(`(?:녹취록?|캡처|영상|공문|제출된\\s*메신저|메신저\\s*(?:캡처|대화|내역|기록|자료)|메신저\\s*${MEDIA_SRC_TAIL})`);
+const OBJ_EVIDENCE_RE = new RegExp(`(?:녹취록?|캡처|영상|공문|제출된\\s*메신저|메신저\\s*(?:캡처|대화|내역|기록|자료)|메신저${SRC_CLOSE}\\s*${MEDIA_SRC_TAIL})`);
 const Q_NUM_PAT = String.raw`\d+(?:\s*[-–의]\s*\d+)?`;
 const Q_SPLIT_RE = new RegExp(`\\n(?=[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*${Q_NUM_PAT}\\s*[.)：:])`, 'i');
 const Q_HEAD_RE = new RegExp(`^[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*(${Q_NUM_PAT})\\s*[.)：:](?:\\*\\*)?[ \\t]*([\\s\\S]*)`, 'i');
@@ -186,7 +195,7 @@ export function lintQA(text) {
     }
     // 따옴표 안의 인용 원문은 묶음·유도·감정·출처 검사에서 제외해 오탐과 자기출처 우회를 막는다
     const qBodyNoApos = qBody.replace(APOSTROPHE_RE, '');
-    const unquoted = qBodyNoApos.replace(ALL_QUOTES_RE, ' "" ');
+    const unquoted = maskNonDocQuotes(qBodyNoApos, ' "" ');
 
     // 1. 묶음 질문 검사 (반각 ? 및 전각 ？ 합산 2개 이상 또는 의문사 2종 이상)
     const qMarks = (unquoted.match(/[?？]/g) || []).length;
