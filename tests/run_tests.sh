@@ -2087,9 +2087,11 @@ grep -q '^\[신고-S001\] 실제 첫 본문 문장입니다\.$' "$TMP/last_out.t
 printf -- '---\nmeta:\n  author: 조사관\n---\n실제 본문입니다.\n' > "$TMP/m02_yaml.md"
 assert_exit 0 "$NODE_BIN" "$INDEX_JS" index --prefix 신고 "$TMP/m02_yaml.md"
 grep -q '^\[신고-S001\] 실제 본문입니다\.$' "$TMP/last_out.txt"
-# M03: index 단독에서 frontmatter 안 [신고-S999] 거부(차단)
+# M03: index 단독 차단 및 strip 시 머리말 위장 [신고-S999] 제거(frontmatterEnd HAS_CITE_BLOCK_RE 검증)
 printf -- '---\ntitle: [신고-S999]\n---\n실제 본문입니다.\n' > "$TMP/m03_yaml.md"
 assert_exit 1 "$NODE_BIN" "$INDEX_JS" index --prefix 신고 "$TMP/m03_yaml.md"
+assert_exit 0 "$NODE_BIN" "$INDEX_JS" strip "$TMP/m03_yaml.md"
+if grep -q '신고-S999' "$TMP/last_out.txt"; then echo "FAIL: M03 frontmatterEnd 위장 표식 미제거" >&2; exit 1; fi
 # M04: 0~3칸 들여쓴 제목('  ## 제목')은 미색인
 printf '  ## 들여쓴 제목\n본문 첫 줄입니다.\n' > "$TMP/m04_h.md"
 assert_exit 0 "$NODE_BIN" "$INDEX_JS" index --prefix 신고 "$TMP/m04_h.md"
@@ -2121,5 +2123,23 @@ assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$TMP/m30_r.md" "$TMP/m30_ok.md"
 printf '# 가상 규정\n## 제5조(기준)\n① 다음 각 호.\n1) 다음 각 목. 가) 허위 나) 위조\n' > "$TMP/m31_r.md"
 printf '제5조 제1항 제1호 나목에 따른다.\n' > "$TMP/m31_ok.md"
 assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$TMP/m31_r.md" "$TMP/m31_ok.md"
+
+# (9) 추가 구조 회귀: 제도개선 부정 종결('요하지 않는다' vs 조건절 '필요하지 않은 경우'), 동일 줄 조문+발언 인용의 --reg 오귀속 차단 vs 규정 인용 유지
+"$PY_BIN" - "$DRAFT" "$TMP/u_imp_yo.md" "$TMP/u_imp_cond.md" << 'PYEOF'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+i = s.find("**제도개선 권고**")
+open(sys.argv[2], "w", encoding="utf-8").write(s[:i] + "**제도개선 권고**\n- 별도 제도개선 권고는 요하지 않는다.\n")
+open(sys.argv[3], "w", encoding="utf-8").write(s[:i] + "**제도개선 권고**\n- 제도개선 권고는 필요하지 않은 경우를 제외하고 정기적으로 실시한다.\n")
+PYEOF
+assert_exit 1 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src_statement.md" --decisions "$DECISIONS" "$TMP/u_imp_yo.md"
+assert_exit 0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src_statement.md" --decisions "$TMP/v026_r08_dec_no.json" "$TMP/u_imp_yo.md"
+assert_exit 0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src_statement.md" --decisions "$DECISIONS" "$TMP/u_imp_cond.md"
+printf '## Ⅲ. 확인된 사실\n- 2026. 9. 18. 제5조와 관련해 피신고인은 "직장에서의 지위 또는 관계 등의 우위를 이용하여"라고 말하였다 [신고-S001].\n' > "$TMP/u_reg_sp_dbl.md"
+printf "## Ⅲ. 확인된 사실\n- 2026. 9. 18. 제5조와 관련해 피신고인은 '직장에서의 지위 또는 관계 등의 우위를 이용하여'라고 말하였다 [신고-S001].\n" > "$TMP/u_reg_sp_sgl.md"
+printf '## Ⅳ. 판단 및 결론\n- 제5조는 "직장에서의 지위 또는 관계 등의 우위를 이용하여"라고 규정하고 있으며 사건 사실이 확인된다 [신고-S001].\n' > "$TMP/u_reg_pred_ok.md"
+assert_exit 1 "$NODE_BIN" "$CHECK_JS" --src "$TMP/u_src.md" --reg "$SAMPLE_REG" "$TMP/u_reg_sp_dbl.md"
+assert_exit 1 "$NODE_BIN" "$CHECK_JS" --src "$TMP/u_src.md" --reg "$SAMPLE_REG" "$TMP/u_reg_sp_sgl.md"
+assert_exit 0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/u_src.md" --reg "$SAMPLE_REG" "$TMP/u_reg_pred_ok.md"
 
 echo "ALL_TESTS_PASSED"

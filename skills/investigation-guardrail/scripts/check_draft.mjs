@@ -76,7 +76,7 @@ const UNSURE_RE = /\[(?:확인 필요|보강 확인 필요|적용 조항 확인 
 const UNSURE_DATE_RE = /\[(?:확인 필요|보강 확인 필요)/;
 const SECTION_TITLE_PAT = String.raw`(?:사건\s*개요|진술\s*대조(?:표)?|대조표|확인된\s*사실|쟁점별(?:\s*판단|\s*정리|\s*검토)?|판단(?:[ \t]*(?:및|과)[ \t]*결론)?|결론|조치(?:[ \t]*(?:사항|의견|방향|계획))?)`;
 const MAJOR_SECTION_RE = new RegExp(`^(?:[ⅠⅡⅢⅣⅤ]\\.|(?:I{1,3}|IV|V)\\.|(?:[1-5]\\.[ \\t]*)?${SECTION_TITLE_PAT})`);
-const IMP_NEGATE_RE = /(?:해당\s*(?:사항\s*)?없(?:음(?![가-힣])|다|습니다)|별도(?:의)?[ \t]*(?:제도개선[ \t]*)?(?:(?:권고|사항|조치|의견|내용)[ \t]*){0,2}(?:은|는|이|가)?[ \t]*없(?:음|다|습니다|으며|고|\.)|생략|권고\s*없(?:음(?![가-힣])|다|습니다)|(?:권고|병행|실시|해당)하지\s*않|(?:필요(?:하지|치)|요하지)\s*않(?:음(?![가-힣])|다|습니다|으며|고|\.)|아니[요오](?![가-힣])|미병행|미실시|불필요|대상[이]?\s*아니|(?:제도개선(?:[ \t]*권고(?:[ \t]*사항)?)?)[ \t]*(?:[:：]|은|는|이|가)?[ \t]*없(?:음(?![가-힣])|다|습니다|\.))/;
+const IMP_NEGATE_RE = /(?:해당\s*(?:사항\s*)?없(?:음(?![가-힣])|다|습니다)|별도(?:의)?[ \t]*(?:제도개선[ \t]*)?(?:(?:권고|사항|조치|의견|내용)[ \t]*){0,2}(?:은|는|이|가)?[ \t]*없(?:음|다|습니다|으며|고|\.)|생략|권고\s*없(?:음(?![가-힣])|다|습니다)|(?:권고|병행|실시|해당)하지\s*않|(?:필요(?:하지|치)|요하지)\s*않(?:음(?![가-힣])|는?다|습니다|으며|고|\.)|아니[요오](?![가-힣])|미병행|미실시|불필요|대상[이]?\s*아니|(?:제도개선(?:[ \t]*권고(?:[ \t]*사항)?)?)[ \t]*(?:[:：]|은|는|이|가)?[ \t]*없(?:음(?![가-힣])|다|습니다|\.))/;
 const IMP_BARE_NEG_RE = /^(?:없(?:음|다|습니다)?|해당\s*(?:사항\s*)?없(?:음|다|습니다)?|생략|아니[요오]|미병행|미실시|불필요|n\/a|none|-+)[ \t.]*$/i;
 const BARE_IMP_LABEL_RE = /^[-*• \t*]*(?:제도개선(?:[ \t]*권고(?:[ \t]*사항)?)?)[ \t*]*[:：]?[ \t]*$/;
 const FENCE_DELIM_RE = /^[ ]{0,3}(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+-]*[ \t]*$/;
@@ -204,6 +204,22 @@ function findDates(text) {
   return out;
 }
 
+const REG_PRED_RE = /^[ \t]*(?:규정|정의|명시|정하|정해|정함|정한다|열거|예시)/;
+function isSpeechQuoteTail(afterRaw, excludeRegPred = false) {
+  const after = afterRaw.slice(0, 34).split(/[.?!。\n]/)[0];
+  const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|이?라(?=[ \t])|(?:며|면서)(?=[ \t,.]|$)|하고(?=[ \t])|고(?=[ \t])|는(?=[ \t]))/);
+  if (!p) return false;
+  const particle = p[1];
+  const rest = after.slice(p[0].length);
+  if (excludeRegPred && REG_PRED_RE.test(rest)) return false;
+  if (/^이?라(?:며|면서)$|^(?:며|면서)$/.test(particle)) return true;
+  if (/^이?라고$/.test(particle)) return !NON_SPEECH_PRED_RE.test(rest);
+  if (/^이?라는$/.test(particle)) return !NON_SPEECH_NOUN_RE.test(rest);
+  if (/^(?:이?라|하고|고)$/.test(particle)) return !NON_SPEECH_PRED_RE.test(rest) && SPEECH_VERB_RE.test(rest);
+  if (particle === '는') return SPEECH_NOUN_RE.test(rest);
+  return false;
+}
+
 // 작은따옴표·겹낫표·홑낫표 발언 인용 추출: 약식 연도('26.) 아포스트로피를 가리고 인용부호 뒤 조사·절 문맥을 판정한다
 function extractSpeechSingleQuotes(line) {
   const out = [];
@@ -212,24 +228,7 @@ function extractSpeechSingleQuotes(line) {
     const inner = m[1] ?? m[2] ?? m[3] ?? m[4];
     if (m[4] !== undefined && DOC_LAW_NAME_RE.test(inner.trim())) continue;
     const end = m.index + m[0].length;
-    const after = masked.slice(end, end + 34).split(/[.?!。\n]/)[0];
-    const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|이?라(?=[ \t])|(?:며|면서)(?=[ \t,.]|$)|하고(?=[ \t])|고(?=[ \t])|는(?=[ \t]))/);
-    if (!p) continue;
-    const particle = p[1];
-    const rest = after.slice(p[0].length);
-    let ok = false;
-    if (/^이?라(?:며|면서)$|^(?:며|면서)$/.test(particle)) {
-      ok = true;
-    } else if (/^이?라고$/.test(particle)) {
-      ok = !NON_SPEECH_PRED_RE.test(rest);
-    } else if (/^이?라는$/.test(particle)) {
-      ok = !NON_SPEECH_NOUN_RE.test(rest);
-    } else if (/^(?:이?라|하고|고)$/.test(particle)) {
-      ok = !NON_SPEECH_PRED_RE.test(rest) && SPEECH_VERB_RE.test(rest);
-    } else if (particle === '는') {
-      ok = SPEECH_NOUN_RE.test(rest);
-    }
-    if (ok) out.push({ inner, start: m.index, end });
+    if (isSpeechQuoteTail(masked.slice(end), false)) out.push({ inner, start: m.index, end });
   }
   return out;
 }
@@ -438,12 +437,12 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
       }
     }
 
-    // 2. 인용문: 근거 번호가 있으면 그 줄들에서, 없으면 원문 전체에서 찾는다(--reg 보강은 근거 번호가 없거나 조문 표기가 있을 때만 허용)
+    // 2. 인용문: 근거 번호가 있으면 그 줄들에서, 없으면 원문 전체에서 찾는다(--reg 보강은 근거 번호가 없거나 비발언 조문 인용일 때만 허용)
     const lineForQuotes = textLine.replace(ALIAS_QUOTE_RE, ' ');
     const pool = cited.length ? cited : allTexts;
     const hasRegHint = !regTexts.length && REG_CITE_HINT_RE.test(textLine);
-    const allowRegFallback = !cited.length || REG_CITE_HINT_RE.test(textLine);
-    const checkQuote = (rawInner) => {
+    const hasRegCiteOnLine = REG_CITE_HINT_RE.test(textLine);
+    const checkQuote = (rawInner, isSpeechContext = false) => {
       const textQ = norm(rawInner);
       if (BOILERPLATE_QUOTES.has(textQ)) return;
       const segs = quoteSegments(rawInner);
@@ -452,14 +451,20 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
         return;
       }
       quoteCount += 1;
-      const missing = segs.filter((seg) => !pool.some((t) => hasSegment(t, seg)) && !(allowRegFallback && regTexts.some((t) => hasSegment(t, seg))));
+      const canUseReg = !cited.length || (hasRegCiteOnLine && !isSpeechContext);
+      const missing = segs.filter((seg) => !pool.some((t) => hasSegment(t, seg)) && !(canUseReg && regTexts.some((t) => hasSegment(t, seg))));
       if (missing.length) {
-        const hint = hasRegHint ? ' (규정 원문 인용이면 --reg <규정.md>를 함께 지정하세요)' : '';
+        const hint = hasRegHint && !isSpeechContext ? ' (규정 원문 인용이면 --reg <규정.md>를 함께 지정하세요)' : '';
         issues.push(`${at}: 인용 "${textQ}" ${cited.length ? '이(가) 근거 번호 원문에 없음' : '이(가) 어느 원문에도 없음'}${hint}`);
       }
     };
-    for (const q of lineForQuotes.matchAll(QUOTE_RE)) checkQuote(q[1] ?? q[2]);
-    for (const sq of extractSpeechSingleQuotes(lineForQuotes.replace(QUOTE_RE, ' '))) checkQuote(sq.inner);
+    for (const q of lineForQuotes.matchAll(QUOTE_RE)) {
+      checkQuote(q[1] ?? q[2], isSpeechQuoteTail(lineForQuotes.slice(q.index + q[0].length), true));
+    }
+    const lineForSingle = lineForQuotes.replace(QUOTE_RE, (m) => ' '.repeat(m.length));
+    for (const sq of extractSpeechSingleQuotes(lineForSingle)) {
+      checkQuote(sq.inner, isSpeechQuoteTail(lineForSingle.slice(sq.end), true));
+    }
 
     // 3. 날짜: [확인 필요]·[보강 확인 필요]를 붙인 줄은 건너뜀([적용 조항 확인 필요]는 날짜 검사를 유지)
     if (!unsureDate) {
