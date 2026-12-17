@@ -84,31 +84,39 @@ const isConfirmedFactSection = (s) => /확인된\s*사실/.test(s);
 const isPreJudgmentSection = (s) => /사건\s*개요|대조표|진술\s*대조|확인된\s*사실/.test(s);
 const isActionSection = (s) => /(?:^|[.\s])(?:Ⅴ|V|5)\.[^(\n]*조치|(?:^|[.\s])조치(?:[ \t]*(?:사항|의견|방향|계획))?(?:$|[ \t]*(?:[(（:：]|(?:및|과|·)[ \t]))/.test(s);
 const IMP_KEYWORD_RE = /제도[ \t]*개선/;
-const NEG_EOP_END = String.raw`(?:음(?![가-힣])|다|습니다|으며|고|\.(?!\d)|$)`;
-const NEG_ANH_END = String.raw`(?:음(?![가-힣])|는?다|습니다|으며|고|기로|\.(?!\d)|$)`;
-const NEG_ANI_END = String.raw`(?:함(?![가-힣])|한?다|합니다|하며|하고|하기로|\.(?!\d)|$)`;
+const NEG_ADNOM_TAIL = String.raw`[ \t]*(?:것(?:으로|이|임|이라(?=[ \t,.]|$)|$)|바(?:로|임)?(?=[ \t,.]|$)|점(?:을|이|에서)?(?=[ \t,.]|$)|취지|편(?:이|임)|듯)`;
+const NEG_EOP_END = String.raw`(?:음(?![가-힣])|다|습니다|으며|고|는${NEG_ADNOM_TAIL}|\.(?!\d)|$)`;
+const NEG_ANH_END = String.raw`(?:음(?![가-힣])|는?다|습니다|으며|고|기로|은${NEG_ADNOM_TAIL}|\.(?!\d)|$)`;
+const NEG_ANI_END = String.raw`(?:함(?![가-힣])|한?다|합니다|하며|하고|하기로|한${NEG_ADNOM_TAIL}|\.(?!\d)|$)`;
 const IMP_NEGATE_RE = new RegExp([
   String.raw`해당\s*(?:사항\s*)?없${NEG_EOP_END}`,
+  String.raw`(?:별도(?:의)?[ \t]*)?(?:자료상[ \t]*)?특이[ \t]*사항(?:[은는이가])?[ \t]*없${NEG_EOP_END}`,
   String.raw`별도(?:의|로)?[ \t]*(?:제도[ \t]*개선[ \t]*)?(?:(?:권고|사항|조치|의견|내용|방안)[ \t]*){0,2}(?:은|는|이|가)?[ \t]*없${NEG_EOP_END}`,
   String.raw`생략(?:함|한다|합니다)?(?![가-힣])`,
   String.raw`권고\s*없${NEG_EOP_END}`,
   String.raw`(?:권고|병행|실시|시행|해당|검토|마련|제시|제안|수립|추진|포함|부과)하지\s*(?:않${NEG_ANH_END}|아니${NEG_ANI_END})`,
   String.raw`(?:제도[ \t]*개선|권고|별도)[^\n:：]{0,24}(?:두|하|내|내리|남기)지\s*(?:않${NEG_ANH_END}|아니${NEG_ANI_END})`,
-  String.raw`필요(?:가|는|은)?\s*없${NEG_EOP_END}`,
+  String.raw`필요(?:성)?(?:[이은는도]|가)?\s*없${NEG_EOP_END}`,
   String.raw`(?:필요(?:하지|치)|요하지)\s*(?:않${NEG_ANH_END}|아니${NEG_ANI_END})`,
   String.raw`아니[요오](?![가-힣])`,
   String.raw`(?:미병행|미실시|미시행)(?:함|임|이다|입니다)?(?![가-힣])`,
-  String.raw`불필요(?:함|하(?:다|ㅂ니다|며|고)|합니다)?(?![가-힣])`,
+  String.raw`불필요(?:(?:함|하(?:다|ㅂ니다|며|고)|합니다)?(?![가-힣])|한${NEG_ADNOM_TAIL})`,
   String.raw`대상(?:[이은는])?\s*(?:아니(?:ㅁ(?![가-힣])|다|ㅂ니다|며|고|므로|라(?=[ \t,.]|$)|$)|아님(?![가-힣]))`,
   String.raw`(?:제도[ \t]*개선(?:[ \t]*권고(?:[ \t]*(?:사항|안))?)?)[ \t]*(?:[:：]|은|는|이|가)?[ \t]*없${NEG_EOP_END}`,
 ].join('|'));
-const IMP_BARE_NEG_RE = /^(?:없(?:음|다|습니다)?|해당\s*(?:사항\s*)?없(?:음|다|습니다)?|생략|아니[요오]|미병행|미실시|미시행|불필요|n\/a|none|-+)[ \t.]*$/i;
+const IMP_BARE_NEG_RE = /^(?:없(?:음|다|습니다)?|해당\s*(?:사항\s*)?없(?:음|다|습니다)?|(?:별도(?:의)?[ \t]*)?(?:자료상[ \t]*)?특이[ \t]*사항[ \t]*없(?:음|다|습니다)?|생략|아니[요오]|미병행|미실시|미시행|불필요|n\/a|none|-+)[ \t.]*$/i;
 const BARE_IMP_LABEL_RE = /^[-*• \t*]*(?:제도[ \t]*개선(?:[ \t]*권고(?:[ \t]*사항)?)?)[ \t*]*[:：]?[ \t]*$/;
 // Ⅴ. 조치사항에서 '제도개선' 어휘를 생략하고 지침 신설·예방 교육 의무화 등을 권고하는 실질적 제도개선 문장 판별
-const IMP_EDU_TARGET_RE = /(?:예방[ \t]*교육|정기[ \t]*교육|관리자[ \t]*교육|전[ \t]*직원[ \t]*교육|교육[ \t]*(?:과정|프로그램|의무화|정례화|강화|확대))/;
+const IMP_EDU_TARGET_PAT = String.raw`(?:예방[ \t]*교육|정기[ \t]*교육|관리자[ \t]*교육|전[ \t]*직원[ \t]*교육|교육[ \t]*(?:과정|프로그램|의무화|정례화|강화|확대))`;
+const IMP_SYS_TARGET_PAT = String.raw`(?:지침|내규|매뉴얼|가이드라인|프로세스|운영[ \t]*기준|업무[ \t]*연락[ \t]*기준|연락[ \t]*기준|제도[ \t]*(?:개선|정비|보완|마련|신설|개정)|시스템|관리[ \t]*체계|예방[ \t]*체계|대응[ \t]*체계|재발[ \t]*방지[ \t]*(?:대책|방안|체계|기준|지침)|사각지대)`;
+const IMP_EDU_TARGET_RE = new RegExp(IMP_EDU_TARGET_PAT);
 const IMP_EDU_ACT_RE = /(?:실시|의무화|강화|정례화|확대|권고|제안|추진|개선)/;
-const IMP_SYS_TARGET_RE = /(?:지침|내규|매뉴얼|가이드라인|프로세스|운영[ \t]*기준|업무[ \t]*연락[ \t]*기준|연락[ \t]*기준|제도[ \t]*(?:개선|정비|보완|마련|신설|개정)|시스템|관리[ \t]*체계|예방[ \t]*체계|대응[ \t]*체계|재발[ \t]*방지[ \t]*(?:대책|방안|체계|기준|지침)|사각지대)/;
+const IMP_SYS_TARGET_RE = new RegExp(IMP_SYS_TARGET_PAT);
 const IMP_SYS_ACT_RE = /(?:권고|제안|신설|제정|개정|정비|보완|마련|도입|구축|의무화|강화|정례화|개선|확대)/;
+// 기존 지침·매뉴얼 위반 또는 기존 예방 교육 이수처럼 비위·경과 설명에 쓰인 대상 어구와 징계 처분 권고는 제도개선에서 제외한다
+const IMP_EDU_NON_REFORM_RE = new RegExp(`${IMP_EDU_TARGET_PAT}(?:[ \\t]*(?:및|과|와)[ \\t]*[가-힣A-Za-z0-9·ㆍ \\t]{1,20})?[ \\t]*(?:[을를이가은는에])?[ \\t]*(?:이수|수료|수강|참석|참여|받[았은]|미이수|불참)`, 'g');
+const IMP_SYS_NON_REFORM_RE = new RegExp(`${IMP_SYS_TARGET_PAT}(?:[ \\t]*(?:및|과|와)[ \\t]*[가-힣A-Za-z0-9·ㆍ \\t]{1,20})?[ \\t]*(?:(?:[을를이가은는에])?[ \\t]*(?:위반|미준수|불이행|어[겨긴]|준수하지[ \\t]*않|따르지[ \\t]*않)|에[ \\t]*(?:따라|따른|의거|의한|반하|위배))`, 'g');
+const DISC_SANCTION_ACT_RE = /(?:중징계|경징계|징계|견책|감봉|정직|강등|해임|파면|주의|경고|훈계|문책|시정|처분|인사[ \t]*조치|분리[ \t]*조치|보호[ \t]*조치|징계[ \t]*처분|징계[ \t]*조치)(?:[ \t]*(?:처분|조치|요구|의결))?[ \t]*(?:[을를이가은는])?[ \t]*(?:권고|제안|추진)/g;
 const FENCE_DELIM_RE = /^[ ]{0,3}(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+-]*[ \t]*$/;
 // 판단 전 구간에서 혐의를 단정하는 표현(예시 수준. 사람 확인을 대신하지 못함)
 const ASSERT_RE = /(저질렀|일삼|갑질을?[ \t]*(?:했|하였)|가해자|명백히|틀림없)/;
@@ -250,10 +258,19 @@ function findDates(text) {
 }
 
 const REG_PRED_RE = /^[ \t]*(?:규정|정의|명시|정하|정해|정함|정한다|열거|예시)/;
+const DIRECT_SPEECH_ACT_RE = /^[ \t]*(?:말|발언|소리|고성|폭언|욕설|지시|요구|연락|메시지|문자|표현|문구|협박|비난|모욕|질책|호통|언급|통보)(?:[ \t]*(?:등)?(?:을|를|이|가|으로|로|까지|도))?[ \t]+(.+)$/;
+const DIRECT_SPEECH_EXTRA_VERB_RE = /(?:내뱉|전송|썼|쓴|쓰(?:고|며|시|셨)|반복|되풀이|사용)/;
 function isSpeechQuoteTail(afterRaw, excludeRegPred = false) {
   const after = afterRaw.slice(0, 44).split(/[.?!。\n]/)[0].replace(CLOSE_EMPH_PREFIX_RE, '');
   const p = after.match(/^[ \t]*(이?라고|이?라(?:며|면서)|이?라는|이?라(?=[ \t,])|(?:며|면서)(?=[ \t,.]|$)|하고(?=[ \t,])|고(?=[ \t,])|는(?=[ \t,]))/);
-  if (!p) return false;
+  if (!p) {
+    const direct = after.match(DIRECT_SPEECH_ACT_RE);
+    if (!direct) return false;
+    const rest = direct[1].replace(/^[ \t,]+/, '');
+    if (excludeRegPred && REG_PRED_RE.test(rest)) return false;
+    if (NON_SPEECH_PRED_RE.test(rest)) return false;
+    return SPEECH_VERB_RE.test(rest) || DIRECT_SPEECH_EXTRA_VERB_RE.test(rest);
+  }
   const particle = p[1];
   const rest = after.slice(p[0].length).replace(/^[ \t,]+/, '');
   if (excludeRegPred && REG_PRED_RE.test(rest)) return false;
@@ -298,8 +315,12 @@ function hasSubstantiveImprovement(line) {
   for (const sent of s.split(/(?<=[.?!。])[ \t]+/)) {
     const t = sent.trim();
     if (!t || isNegatedImprovement(t, false)) continue;
-    if (IMP_EDU_TARGET_RE.test(t) && IMP_EDU_ACT_RE.test(t)) return true;
-    if (IMP_SYS_TARGET_RE.test(t) && IMP_SYS_ACT_RE.test(t)) return true;
+    const cleaned = t
+      .replace(IMP_EDU_NON_REFORM_RE, ' ')
+      .replace(IMP_SYS_NON_REFORM_RE, ' ')
+      .replace(DISC_SANCTION_ACT_RE, ' ');
+    if (IMP_EDU_TARGET_RE.test(cleaned) && IMP_EDU_ACT_RE.test(cleaned)) return true;
+    if (IMP_SYS_TARGET_RE.test(cleaned) && IMP_SYS_ACT_RE.test(cleaned)) return true;
   }
   return false;
 }

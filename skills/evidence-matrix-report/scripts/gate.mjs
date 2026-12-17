@@ -121,8 +121,18 @@ export function parseMatrix(text) {
       }
     }
     if (inFence) {
-      if (ISSUE_HEAD_RE.test(line) || /^[ ]{0,3}#{1,6}[^\n]*\[[IiＩｉ]\d+\]/.test(line)) {
-        errors.push(`${idx + 1}번째 줄: 코드 블록(\`\`\`/~~~) 안에 대조표 쟁점이 들어 있습니다. 코드 블록 표시를 빼고 본문으로 쓰세요.`);
+      const unq = line.replace(BLOCKQUOTE_PREFIX_RE, '');
+      const unqTrim = unq.trim();
+      const plain = stripInlineMd(unq);
+      const isFencedIssue = ISSUE_HEAD_RE.test(unq)
+        || (HEADING_RE.test(unq) && ISSUE_SUSPECT_HEAD_RE.test(unq))
+        || /^[ ]{0,3}#{1,6}[^\n]*\[[IiＩｉ]\d+\]/.test(unq)
+        || PLAIN_NON_HEADING_ISSUE_RE.test(plain)
+        || HTML_ISSUE_HEAD_RE.test(unq)
+        || PLAIN_ID_LINE_RE.test(plain);
+      const isFencedMatrixHead = unqTrim.startsWith('|') && squash(cells(unqTrim).join('|')) === MATRIX_HEAD_SQUASHED;
+      if (isFencedIssue || isFencedMatrixHead) {
+        errors.push(`${idx + 1}번째 줄: 코드 블록(\`\`\`/~~~) 안에 대조표 쟁점 또는 대조표 표가 들어 있습니다. 코드 블록 표시를 빼고 본문으로 쓰세요.`);
       }
       return;
     }

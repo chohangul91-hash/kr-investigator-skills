@@ -169,17 +169,22 @@ def is_annex_heading(lines, idx):
 
 # 인용의 항·호·목: 조 번호(제목) 바로 뒤에 이어질 때만 읽는다(가지항 제1항의2, 축약 범위 제1~3호·가~다목 포함).
 # "을 제7호증", "제1호가 목적으로", "제1호의 2배"는 아니다
+ITEM_RANGE_SEP_PAT = r'(?:[~∼～\-–－]|내지|[,·ㆍ])'
+ITEM_NUM_EXPR_PAT = r'\d+(?:[ \t]*' + ITEM_RANGE_SEP_PAT + r'[ \t]*\d+)*'
+ITEM_CIRCLED_EXPR_PAT = r'[①-⑳㉑-㉟](?:[ \t]*' + ITEM_RANGE_SEP_PAT + r'[ \t]*[①-⑳㉑-㉟])*'
+ITEM_MOK_EXPR_PAT = r'[가나다라마바사아자차카타파하](?:[ \t]*' + ITEM_RANGE_SEP_PAT + r'[ \t]*[가나다라마바사아자차카타파하])*'
+ITEM_SUB_GUARD_PAT = r'(?!\d|[ \t]*(?:가지|개|건|명|회|차|항|호|일|월|년|원|배|번|분의|%))'
 CITE_MOD_PAT = r'(?:단서|본문|전단|후단|중|각[ \t]*[호목](?:[ \t]*외의[ \t]*부분)?|[(（][ \t]*(?:단서|본문|전단|후단)[ \t]*[)）])'
 CITE_SEP_PAT = r'(?:,|·|ㆍ|및|와|과|또는|내지|부터|까지|[~∼～\-–－])'
 CITE_ITEM_RE = re.compile(
     r'(?:[ \t]*(?:' + CITE_MOD_PAT + r'|의))*'
     r'(?:(?P<sep>(?:[ \t]*' + CITE_SEP_PAT + r')+)(?:[ \t]*(?:' + CITE_MOD_PAT + r'|의))*)?'
     r'[ \t]*'
-    r'(?:(?:제[ \t]*)?(?P<n>\d+(?:[ \t]*(?:[~∼～\-–－]|내지|[,·ㆍ])[ \t]*\d+)*)[ \t]*'
+    r'(?:(?:제[ \t]*)?(?P<n>' + ITEM_NUM_EXPR_PAT + r')[ \t]*'
     r'(?P<unit>항(?!목)|호(?!증|실|선|기|수|[ \t]*(?:서식|안건|의안)))'
-    r'(?:[ \t]*의[ \t]*(?P<sub>\d+)(?!\d|[ \t]*(?:가지|개|건|명|회|차|항|호|일|월|년|원|배|번|분의|%)))?'
-    r'|(?P<ch>[①-⑳㉑-㉟](?:[ \t]*(?:[~∼～\-–－]|내지|[,·ㆍ])[ \t]*[①-⑳㉑-㉟])*)(?:[ \t]*항(?!목)(?:[ \t]*의[ \t]*(?P<chsub>\d+)(?!\d|[ \t]*(?:가지|개|건|명|회|차|항|호|일|월|년|원|배|번|분의|%)))?|(?=[ \t]*(?:(?:제[ \t]*)?\d+[ \t]*호|[가나다라마바사아자차카타파하]목)))'
-    r'|(?:제[ \t]*)?(?P<m>[가나다라마바사아자차카타파하](?:[ \t]*(?:[~∼～\-–－]|내지|[,·ㆍ])[ \t]*[가나다라마바사아자차카타파하])*)목(?!적|록|표|소리))'
+    r'(?:[ \t]*의[ \t]*(?P<sub>\d+)' + ITEM_SUB_GUARD_PAT + r')?'
+    r'|(?P<ch>' + ITEM_CIRCLED_EXPR_PAT + r')(?:[ \t]*항(?!목))?(?:[ \t]*의[ \t]*(?P<chsub>\d+)' + ITEM_SUB_GUARD_PAT + r')?(?![ \t]*항목)'
+    r'|(?:제[ \t]*)?(?P<m>' + ITEM_MOK_EXPR_PAT + r')목(?!적|록|표|소리))'
 )
 RANGE_ONLY_SEP_RE = re.compile(r'^[ \t]*(?:[~∼～\-–－]|내지|부터)[ \t]*$')
 ARTICLE_RANGE_BETWEEN_RE = re.compile(
@@ -287,9 +292,9 @@ CONTINUE_RE = re.compile(
     r'^(?:[ \t]*(?:'
     r'[,·ㆍ~∼～\-–－]|및|와|과|또는|내지|부터|까지'
     r'|' + CITE_MOD_PAT + r'|의'
-    r'|(?:제[ \t]*)?\d+[ \t]*(?:항(?!목)|호(?!증|실|선|기|수)|목)(?:[ \t]*의[ \t]*\d+)?'
-    r'|[①-⑳㉑-㉟](?:[ \t]*항(?!목))?(?:[ \t]*의[ \t]*\d+)?'
-    r'|(?:제[ \t]*)?[가-하]목'
+    r'|(?:제[ \t]*)?' + ITEM_NUM_EXPR_PAT + r'[ \t]*(?:항(?!목)|호(?!증|실|선|기|수|[ \t]*(?:서식|안건|의안))|목(?!적|록|표|소리))(?:[ \t]*의[ \t]*\d+' + ITEM_SUB_GUARD_PAT + r')?'
+    r'|[①-⑳㉑-㉟](?:[ \t]*항(?!목))?(?:[ \t]*의[ \t]*\d+' + ITEM_SUB_GUARD_PAT + r')?(?![ \t]*항목)'
+    r'|(?:제[ \t]*)?' + ITEM_MOK_EXPR_PAT + r'목(?!적|록|표|소리)'
     r'|[(（][^()（）\n]{1,40}[)）]'
     r'|[\[【][^\[\]【】\n]{1,40}[\]】]'
     r'))*[ \t]*\Z'
@@ -1224,7 +1229,7 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
                                 add(found, lbl)
                         else:
                             add(missing_items, lbl)
-            prev_end, prev_kind, prev_no, prev_had_items, prev_app_tag_src = rel_end, last_ctx['kind'], None, bool(rel_items), ''
+            prev_end, prev_kind, prev_no, prev_had_items, prev_app_tag_src = rel_end, last_ctx['kind'], None, bool(rel_items), last_ctx.get('app_tag_src', '')
             continue
 
         no = f'제{m.group(1)}조의{m.group(2)}' if m.group(2) else f'제{m.group(1)}조'
@@ -1299,11 +1304,11 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
         cur_o = items[-1][1] if items else ''
         if kind[0] == 'ext':
             add(external, f'{kind[1]} {no}')
-            last_ctx = {'kind': kind, 'label': f'{kind[1]} {no}', 'candidates': [], 'h': cur_h, 'o': cur_o}
+            last_ctx = {'kind': kind, 'label': f'{kind[1]} {no}', 'candidates': [], 'h': cur_h, 'o': cur_o, 'app_tag_src': ''}
             continue
         if kind[0] == 'unknown':
             add(unknown, f'{kind[1]} {no}')
-            last_ctx = {'kind': kind, 'label': f'{kind[1]} {no}', 'candidates': [], 'h': cur_h, 'o': cur_o}
+            last_ctx = {'kind': kind, 'label': f'{kind[1]} {no}', 'candidates': [], 'h': cur_h, 'o': cur_o, 'app_tag_src': ''}
             continue
         table = tables[kind[0]]
         label = f'부칙 {no}' if kind[0] == 'appendix' else no
@@ -1311,7 +1316,7 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
         if no not in table:
             for x in labels:
                 add(missing, x)
-            last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o}
+            last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o, 'app_tag_src': app_tag_src}
             continue
         pool = table[no]
         if kind[0] == 'appendix':
@@ -1321,20 +1326,20 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
                 if not scoped_all:
                     for x in labels:
                         add(missing, x)
-                    last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o}
+                    last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o, 'app_tag_src': app_tag_src}
                     continue
                 pool = scoped_all
         live = [a for a in pool if not a['deleted']]
         if not live:
             add(deleted, label)
-            last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o}
+            last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o, 'app_tag_src': app_tag_src}
             continue
         # 제목을 함께 쓴 인용은 같은 번호 조문 중 제목이 일치하는 조문이 있어야 [OK]. 틀리면 [CHECK]에만 둔다("제5조(이하 같다)" 같은 관용 괄호는 제외)
         candidates = resolve_title_candidates(live, label, t, t_title)
         if candidates is None:
-            last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o}
+            last_ctx = {'kind': kind, 'label': label, 'candidates': [], 'h': cur_h, 'o': cur_o, 'app_tag_src': app_tag_src}
             continue
-        last_ctx = {'kind': kind, 'label': label, 'candidates': candidates, 'h': cur_h, 'o': cur_o}
+        last_ctx = {'kind': kind, 'label': label, 'candidates': candidates, 'h': cur_h, 'o': cur_o, 'app_tag_src': app_tag_src}
         for x, text in zip(items or [None], labels):
             add(found if x is None or any(has_item(a, x) for a in candidates) else missing_items, text)
     return found, external, missing, unknown, title_mismatch, missing_items, deleted
@@ -1409,7 +1414,7 @@ def main():
             print('[WARN] 등록 규정에 없는 항·호:', ', '.join(missing_items))
         if deleted:
             print('[WARN] 삭제된 조문:', ', '.join(deleted))
-        if not CITE_RE.search(norm_digits(draft)):
+        if not (found or external or missing or unknown or title_mismatch or missing_items or deleted) and not CITE_RE.search(unwrap_inline_md(norm_digits(nfc(draft)))):
             print('[참고] 초안에서 조문 인용(제○조)을 찾지 못했습니다.')
         if missing or unknown or title_mismatch or missing_items or deleted:
             sys.exit(1)

@@ -38,6 +38,8 @@ const TWO_SENT_PREMISE_RE = new RegExp(
   + `|(?:그런|그러한|해당|그)\\s*${PREMISE_ACT_NOUN}[을를]?\\s*${PREMISE_REASON_VERB}\\s*(?:특별한\\s*|구체적인\\s*)?(?:이유|경위|까닭|목적|의도))`
 );
 const KO_DATE_DOT_RE = /(?<!\d)(\d{1,4})\.[ \t]*(\d{1,2})\.(?:[ \t]*(\d{1,2})\.)?/g;
+// 날짜 점(.)을 슬래시(/)로 1:1 치환해 문자열 길이를 보존함으로써 인덱스 오프셋 드리프트를 원천 차단한다
+const maskKoDateDots = (s) => s.replace(KO_DATE_DOT_RE, (m) => m.replace(/\./g, '/'));
 // 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) (갑​질 우회 차단)
 const ZERO_WIDTH_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
 const UNICODE_HSPACE_RE = /[\p{Zs}]/gu;
@@ -95,7 +97,7 @@ function stripInlineMd(s) {
 }
 
 function findTagLeading(text) {
-  const masked = text.replace(KO_DATE_DOT_RE, '$1/$2/$3');
+  const masked = maskKoDateDots(text);
   for (const sent of masked.split(/[.?!？。\n]+/)) {
     const s = sent.trim();
     if (!s || OPEN_QUESTION_RE.test(s)) continue;
@@ -153,13 +155,13 @@ function hasMissingQuoteSource(qBodyNoApos, unquoted) {
     const prev = spans[i - 1];
     const cur = spans[i];
     const betweenRaw = qBodyNoApos.slice(prev.end, cur.start);
-    const betweenNoDate = betweenRaw.replace(KO_DATE_DOT_RE, '$1/$2/$3');
+    const betweenNoDate = maskKoDateDots(betweenRaw);
     if (!SEPARATE_CLAUSE_RE.test(betweenNoDate)) continue;
     if (spans.slice(0, i).some((s) => s.inner.trim() === cur.inner.trim())) continue;
     const sepMatches = [...betweenNoDate.matchAll(new RegExp(SEPARATE_CLAUSE_RE.source, 'g'))];
     const lastSep = sepMatches[sepMatches.length - 1];
     const afterClauseStart = prev.end + (lastSep ? lastSep.index + lastSep[0].length : 0);
-    const nextStop = qBodyNoApos.slice(cur.end).replace(KO_DATE_DOT_RE, '$1/$2/$3').search(/[.?!。\n]/);
+    const nextStop = maskKoDateDots(qBodyNoApos.slice(cur.end)).search(/[.?!。\n]/);
     const clauseEnd = nextStop >= 0 ? cur.end + nextStop : qBodyNoApos.length;
     const clauseUnquoted = maskNonDocQuotes(qBodyNoApos.slice(afterClauseStart, clauseEnd), ' ');
     if (!SOURCE_RE.test(clauseUnquoted)) return true;
@@ -244,7 +246,7 @@ export function lintQA(text) {
     if (lead) {
       issues.push(`${label}: 유도·평가형 표현("${lead[0]}") — 결론을 전제하지 말고 사실·경위를 중립적으로 물으세요.`);
     }
-    const qBodyForTwoSent = qBodyNoApos.replace(KO_DATE_DOT_RE, '$1/$2/$3');
+    const qBodyForTwoSent = maskKoDateDots(qBodyNoApos);
     const quotePremise = qBodyNoApos.match(QUOTE_PREMISE_RE)
       || (!OBJ_EVIDENCE_RE.test(unquoted) && (qBodyNoApos.match(QUOTE_WHY_PREMISE_RE) || qBodyForTwoSent.match(TWO_SENT_PREMISE_RE)));
     const unquotedPremise = !quotePremise && !OBJ_EVIDENCE_RE.test(unquoted) && unquoted.match(UNQUOTED_PREMISE_WHY_RE);
