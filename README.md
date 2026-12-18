@@ -3,7 +3,7 @@
 **지어내는 AI는 조사 보고서에 쓸 수 없습니다.**
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
-![Version](https://img.shields.io/badge/release-v0.2.8-green.svg)
+[![Version](https://img.shields.io/badge/release-v0.2.9-green.svg)](https://github.com/chohangul91-hash/kr-investigator-skills/releases/latest)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 [![tests](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml/badge.svg)](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml)
 
@@ -45,6 +45,8 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
 ## 설치 및 사용
 
 `npm install`, `pip install` 없이 폴더 복사만으로 바로 씁니다. (Node.js 18+, Python 3.8+)
+
+인터넷이 안 되는 PC에는 [최신 릴리스](https://github.com/chohangul91-hash/kr-investigator-skills/releases/latest)의 `Source code (zip)`을 받아 옮기면 됩니다. 릴리스마다 CI 4개 환경(Ubuntu·Windows × 최소·최신 버전)을 통과한 상태이고, 릴리스 노트에 무엇이 더 엄격해졌는지 적혀 있습니다.
 
 - **로컬 LLM (Ollama 등 폐쇄망 — 실제 사건 처리 권장)**: `SKILL.md` 본문(필요 시 `references/` 포함)을 시스템 프롬프트에 넣고, 동봉 스크립트를 전·후처리로 실행
 - **Claude Code / Codex / Gemini (가상사건 체험·로컬 모델 연결 시)**: `skills/<스킬명>`을 각 에이전트의 스킬 디렉터리(`~/.claude/skills/`, `~/.codex/skills/` 등)에 복사 *(실제 사건 기록은 외부 클라우드 전송 금지 — `SECURITY.md` 참고)*
@@ -107,4 +109,5 @@ node $G/check_draft.mjs --src tmp/신고서.indexed.md --src tmp/진술.indexed.
 ## 보안 원칙 및 라이선스
 
 - 보안 정책 및 취약점 제보: [`SECURITY.md`](SECURITY.md)
+- 변경 이력: [Releases](https://github.com/chohangul91-hash/kr-investigator-skills/releases) (버전별 수정 내용과 검증 결과)
 - 라이선스: [`MIT License`](LICENSE)
