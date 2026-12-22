@@ -6,7 +6,7 @@
   python3 search_regs.py verify <규정파일.md> <보고서초안.md> [--external 법령명 ...] [--name 규정약칭 ...]
 
 verify 출력: [OK] 등록 확인 · [EXT] 외부 법령(검증 제외) · [CHECK] 확인 필요(타 규정·목록 밖 법령, 조문 제목 불일치)
-            · [WARN] 등록 규정에 없는 조문, 없는 항·호, 삭제된 조문 · [참고] 초안에서 조문 인용을 찾지 못함
+            · [WARN] 등록 규정에 없는 조문, 없는 항·호, 없는 별표·별지, 삭제된 조문 · [참고] 확인하지 못한 별표, 조문 인용을 찾지 못함
 종료 코드: 0 통과 · 1 [CHECK] 또는 [WARN] 있음 · 2 사용법·파일·인코딩 오류
 """
 import argparse
@@ -380,10 +380,14 @@ def extract_appendix_tags(text):
     return frozenset(tags)
 
 
+# 줄바꿈: CRLF·CR 과 유니코드 줄 구분 문자(U+2028·U+2029·U+0085, 워드·PDF 복사본에 섞임)를 모두 한 줄 끝으로 본다
+LINE_BREAK_RE = re.compile('\r\n?|[\u2028\u2029\u0085]')
+
+
 def read_utf8_file(path):
     try:
         with open(path, encoding='utf-8-sig') as f:
-            return nfc(f.read())
+            return nfc(LINE_BREAK_RE.sub('\n', f.read()))
     except UnicodeDecodeError:
         print(f'오류: "{path}" 파일이 UTF-8 인코딩이 아닙니다. UTF-8로 저장한 뒤 다시 시도해 주세요.', file=sys.stderr)
         sys.exit(2)
@@ -433,7 +437,7 @@ def parse_articles(text):
     - 마크다운 제목(#, **)이 아닌 "제○조(제목) …" 줄은 교차참조("제15조(예외) 제1항에…")를 걸러내고,
       앞 조문보다 번호가 크게 뛰었다가 뒤에서 이전 연번이 이어지면(단발성 교차참조) 새 조문으로 보지 않는다.
     """
-    clean = nfc(text).lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
+    clean = LINE_BREAK_RE.sub('\n', nfc(text).lstrip('\ufeff'))
     lines = clean.split('\n')
     raw_cands, stops = [], []
     part, sec_id, in_annex, last_main_key, cur_app_tags = '본칙', 0, False, None, frozenset()
@@ -1150,6 +1154,47 @@ def classify_citation(prefix, extra_laws, self_names, last_law, aliases=()):
     return ('self', ''), False
 
 
+# 「제」를 줄이거나 묶어 쓴 조문. 그대로 두면 CITE_RE 가 읽지 못해 확인하지 않은 조문이 [OK] 로 보인다
+#  - 묶음: "제5·9조", "제5, 9조", "제5~9조" → "제5조·제9조" …
+#  - 이어 쓴 조문: "제5조 및 9조", "제5조 제1항 내지 9조" → "… 및 제9조"
+#  - 항·호가 뒤따르는 조문: "5조 3항" → "제5조 3항"
+# 금액("9조 원")·편성("3개 조", "2조 근무")은 조문이 아니므로 바꾸지 않는다
+ART_GROUP_RE = re.compile(r'제[ \t]*(\d{1,4}(?:[ \t]*[,·ㆍ~∼～][ \t]*\d{1,4}){1,20})[ \t]*조(?![ \t]*의[ \t]*\d)')
+# 조 번호 뒤에는 조사·이음말·괄호·항·호만 온다("10조각", "6조항", "12조가 넘는 예산"은 조문이 아니다)
+BARE_ART_RE = re.compile(
+    r'(?<![\d.,제])(?<!제[ \t])(\d{1,4})[ \t]*조'
+    r'(?=$|[^가-힣\d]|(?:에|의|를|는|와|로|도|만|부터|까지|및|또는|내지|제|단서|본문)|가(?![ \t]*(?:넘|량|까이)|[가-힣]))'
+    r'(?![ \t]*(?:\d[\d,]*[ \t]*(?:억|만|천|백|교대)|억|만|천|원|달러|규모|근무|교대|편성|단위|씩|명|팀|반장))'
+)
+BARE_ART_ITEM_RE = re.compile(r'[ \t]*(?:의[ \t]*\d{1,3}[ \t]*)?(?:제[ \t]*)?\d{1,3}[ \t]*(?:항(?!목)|호(?!증|실|선|기|차|수))')
+ART_SEP_AT_END_RE = re.compile(CITE_SEP_PAT + r'[ \t]*$')
+# 가지조문인지 범위인지 정할 수 없는 표기("제5-9조")와 풀어 쓰지 못한 묶음
+AMBIGUOUS_ART_RE = re.compile(r'제[ \t]*\d{1,4}(?:[ \t]*[-–－/][ \t]*\d{1,4})+[ \t]*조')
+
+
+def expand_article_shorthand(text):
+    def group(m):
+        parts = re.split(r'[ \t]*([,·ㆍ~∼～])[ \t]*', m.group(1))
+        return ''.join(x if i % 2 else f'제{x}조' for i, x in enumerate(parts))
+    text = ART_GROUP_RE.sub(group, text)
+    out, pos = [], 0
+    last_cite_end = None  # 앞 조문(바꿔 쓴 조문 포함)이 끝난 자리
+    cites = [m.end() for m in CITE_RE.finditer(text)]
+    ci = 0
+    for m in BARE_ART_RE.finditer(text):
+        while ci < len(cites) and cites[ci] <= m.start():
+            last_cite_end = cites[ci] if last_cite_end is None else max(last_cite_end, cites[ci])
+            ci += 1
+        between = text[last_cite_end:m.start()] if last_cite_end is not None and m.start() - last_cite_end <= PREFIX_WINDOW else None
+        linked = between is not None and ART_SEP_AT_END_RE.search(between) and CONTINUE_RE.match(between)
+        if not linked and not BARE_ART_ITEM_RE.match(text, m.end()):
+            continue
+        out.append(text[pos:m.start()] + '제')
+        pos = m.start()
+        last_cite_end = m.end()
+    return ''.join(out) + text[pos:]
+
+
 def norm_title(s):
     return re.sub(r'\s+', '', (s or '').replace('（', '(').replace('）', ')'))
 
@@ -1163,7 +1208,7 @@ def match_title_after(draft_text, pos):
 
 def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
     # 같은 조 번호가 여럿이면(예: 복수 부칙) 제목·부칙 연혁 태그가 맞는 조문이 있어야 [OK], 항·호·상대 참조도 일치 후보군에서 확인한다
-    draft_text = unwrap_inline_md(norm_digits(nfc(draft_text)))
+    draft_text = expand_article_shorthand(unwrap_inline_md(norm_digits(nfc(draft_text))))
     tables = {'self': {}, 'appendix': {}}
     for a in articles:
         tables['appendix' if a.get('part') == '부칙' else 'self'].setdefault(a['no'], []).append(a)
@@ -1345,6 +1390,84 @@ def verify_citations(articles, draft_text, extra_laws=(), self_names=()):
     return found, external, missing, unknown, title_mismatch, missing_items, deleted
 
 
+# 별표·별지 인용: "별표 1", "별표 제1호의2", "별표 1·2", "별표 1~3", "별지 제2호서식"
+ANNEX_CITE_RE = re.compile(
+    r'(?<![가-힣A-Za-z0-9])별[ \t]*(?:'
+    r'표[ \t]*(?:제[ \t]*)?(?P<t>\d{1,3})(?:의(?P<ts>\d{1,2})(?![ \t]*[호항목]))?(?P<more>(?:[ \t]*[·ㆍ~∼～][ \t]*\d{1,3}(?![\d.]))*)'
+    r'|지[ \t]*제[ \t]*(?P<f>\d{1,3})(?:[ \t]*의[ \t]*(?P<fs>\d{1,2}))?[ \t]*호(?:[ \t]*의[ \t]*(?P<fs2>\d{1,2}))?)'
+)
+# 별표 앞에 이어 붙은 조문·별표 인용. 걷어 내고 남은 앞말로 어느 법령의 별표인지 본다("근로기준법 시행령 제10조 및 별표 1")
+ANNEX_LEAD_CITE_RE = re.compile(
+    r'(?:제[ \t]*\d{1,4}[ \t]*조(?:[ \t]*의[ \t]*\d{1,3})?(?:[ \t]*[(（][^()（）\n]{1,40}[)）])?'
+    r'(?:[ \t]*(?:제[ \t]*)?\d{1,3}[ \t]*[항호](?:[ \t]*의[ \t]*\d{1,2})?|[ \t]*[가-하]목){0,3}'
+    r'|별[ \t]*표[ \t]*(?:제[ \t]*)?\d{1,3}(?:[ \t]*의[ \t]*\d{1,2})?|별[ \t]*지[ \t]*제[ \t]*\d{1,3}[ \t]*호(?:[ \t]*서식)?)'
+    r'[ \t]*(?:및|와|과|또는|,|·|ㆍ|의|에[ \t]*(?:따른|따라|의한)|관련)?[ \t]*[(（\[]?[ \t]*$'
+)
+ANNEX_DELETED_RE = re.compile(r'^[ \t\]>〉*)）]*(?:[<〈(（][^>〉)）\n]{0,40}[>〉)）][ \t]*)?(?:삭[ \t]*제|폐[ \t]*지)')
+
+
+def annex_labels(m):
+    if m.group('f'):
+        sub = m.group('fs') or m.group('fs2')
+        return ['별지 제%d호%s' % (int(m.group('f')), '의%d' % int(sub) if sub else '')]
+    first = int(m.group('t'))
+    if m.group('ts'):
+        return ['별표 %d의%d' % (first, int(m.group('ts')))]
+    nums = [first]
+    for sep, n in re.findall(r'([·ㆍ~∼～])[ \t]*(\d{1,3})', m.group('more') or ''):
+        n = int(n)
+        nums.extend(range(nums[-1] + 1, n + 1) if sep in '~∼～' and 0 < n - nums[-1] <= 30 else [n])
+    return ['별표 %d' % n for n in nums]
+
+
+def verify_annexes(reg_text, draft_text, extra_laws=(), self_names=()):
+    """초안이 인용한 등록 규정의 별표·별지가 규정 파일에 있는지 → (확인, 없음, 삭제됨, 확인 못 함[(이름, 이유)])"""
+    registered, deleted_set = set(), set()
+    reg_lines = norm_digits(nfc(reg_text)).split('\n')
+    for i, line in enumerate(reg_lines):
+        if '별' not in line or not is_annex_heading(reg_lines, i):
+            continue
+        m = ANNEX_CITE_RE.search(line)
+        if m:
+            (deleted_set if ANNEX_DELETED_RE.match(re.sub(r'^[ \t]*서식', '', line[m.end():])) else registered).update(annex_labels(m))
+    draft = unwrap_inline_md(norm_digits(nfc(draft_text)))
+    aliases = self_aliases(draft, self_names)
+    draft_lines = draft.split('\n')
+    found, missing, deleted, unsure = [], [], [], []
+
+    def add(items, item):
+        if item not in items:
+            items.append(item)
+
+    for i, line in enumerate(draft_lines):
+        if '별' not in line or is_annex_heading(draft_lines, i):  # 초안에 붙인 별표의 제목은 인용이 아니다
+            continue
+        for m in ANNEX_CITE_RE.finditer(line):
+            prefix = line[max(0, m.start() - PREFIX_WINDOW):m.start()]
+            for _ in range(6):
+                lead = ANNEX_LEAD_CITE_RE.search(prefix)
+                if not lead:
+                    break
+                prefix = prefix[:lead.start()]
+            core = strip_connector(prefix)
+            for label in annex_labels(m):
+                if SAME_LAW_PREFIX_RE.search(core) or SAME_REG_RE.search(core):
+                    add(unsure, (label, '"같은 법·같은 규정"이 어느 규정인지 정할 수 없음'))
+                    continue
+                (kind, name), _named = classify_citation(prefix, extra_laws, self_names, ('', ''), aliases)
+                if kind in ('ext', 'unknown'):
+                    add(unsure, (f'{name} {label}', '등록 규정이 아님'))
+                elif label in registered:
+                    add(found, label)
+                elif label in deleted_set:
+                    add(deleted, label)
+                elif not registered and not deleted_set:
+                    add(unsure, (label, '규정 파일에 별표·별지가 들어 있지 않음'))
+                else:
+                    add(missing, label)
+    return found, missing, deleted, unsure
+
+
 def main():
     configure_stdio()
     p = argparse.ArgumentParser(description='로컬 규정 BM25 검색 및 인용 조문 검증')
@@ -1396,27 +1519,41 @@ def main():
         found, external, missing, unknown, title_mismatch, missing_items, deleted = verify_citations(
             articles, draft, extra_laws, reg_names(reg_text, extra_names)
         )
+        annex_ok, annex_missing, annex_deleted, annex_unsure = verify_annexes(
+            reg_text, draft, extra_laws, reg_names(reg_text, extra_names)
+        )
+        ambiguous = list(dict.fromkeys(m.group(0) for m in AMBIGUOUS_ART_RE.finditer(unwrap_inline_md(norm_digits(draft)))))
         print(
             f'검증 완료: 확인된 조문 {len(found)}건, 외부 법령(검증 제외) {len(external)}건, '
-            f'미등록 조문·항·호 {len(missing) + len(missing_items) + len(deleted)}건, 확인 필요 {len(unknown) + len(title_mismatch)}건'
+            f'미등록 조문·항·호 {len(missing) + len(missing_items) + len(deleted)}건, 확인 필요 {len(unknown) + len(title_mismatch) + len(ambiguous)}건'
         )
         if found:
             print('[OK] 등록 확인:', ', '.join(found))
+        if annex_ok:
+            print('[OK] 별표·별지 확인:', ', '.join(annex_ok))
         if external:
             print('[EXT] 외부 법령(검증 제외):', ', '.join(external))
         if unknown:
             print('[CHECK] 등록 규정이 아닌 법령·규정(확인 필요, --external 또는 --name 으로 지정):', ', '.join(unknown))
         if title_mismatch:
             print('[CHECK] 조문 제목 불일치:', ', '.join(title_mismatch))
+        if ambiguous:
+            print('[CHECK] 읽을 수 없는 조문 표기("제5조, 제9조"처럼 풀어 쓰세요):', ', '.join(ambiguous))
         if missing:
             print('[WARN] 등록 규정에 없는 조문:', ', '.join(missing))
         if missing_items:
             print('[WARN] 등록 규정에 없는 항·호:', ', '.join(missing_items))
         if deleted:
             print('[WARN] 삭제된 조문:', ', '.join(deleted))
-        if not (found or external or missing or unknown or title_mismatch or missing_items or deleted) and not CITE_RE.search(unwrap_inline_md(norm_digits(nfc(draft)))):
+        if annex_missing:
+            print('[WARN] 등록 규정에 없는 별표·별지:', ', '.join(annex_missing))
+        if annex_deleted:
+            print('[WARN] 삭제된 별표·별지:', ', '.join(annex_deleted))
+        if annex_unsure:
+            print('[참고] 확인하지 못한 별표·별지:', ', '.join(f'{x}({why})' for x, why in annex_unsure))
+        if not (found or external or missing or unknown or title_mismatch or missing_items or deleted or ambiguous) and not CITE_RE.search(unwrap_inline_md(norm_digits(nfc(draft)))):
             print('[참고] 초안에서 조문 인용(제○조)을 찾지 못했습니다.')
-        if missing or unknown or title_mismatch or missing_items or deleted:
+        if missing or unknown or title_mismatch or missing_items or deleted or ambiguous or annex_missing or annex_deleted:
             sys.exit(1)
 
 

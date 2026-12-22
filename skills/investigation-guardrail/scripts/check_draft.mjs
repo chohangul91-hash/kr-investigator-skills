@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // 보고서 초안·대조표 원문 대조 CLI (외부 패키지 없음, Node 18+)
-// 사용법: node check_draft.mjs --src <색인본.md> [--src <색인본.md> ...] [--reg <규정.md> ...] [--decisions decisions.json] <초안.md>
+// 사용법: node check_draft.mjs --src <색인본.md> [--src <색인본.md> ...] [--reg <규정.md> ...] [--decisions decisions.json] [--strict] <초안.md>
 // 점검: 근거 번호 실존 · 큰따옴표/작은따옴표 발언 인용문이 근거 줄(없으면 원문 전체·--reg 규정)에 있는지 · 연월일 날짜가 원문에 있는지
 //       · Ⅲ 확인된 사실 줄(굵은 문장·표 데이터 행 포함)의 근거 번호 · 판단 전 구간의 단정 표현 · 보이지 않는 제어문자
 //       · --decisions: 쟁점별 「최종 판정:」·「조치 방향:」·제도개선 권고가 조사관 결정과 같은지
-// 종료 코드: 0 통과 · 1 지적 있음 · 2 사용법·파일·인코딩 오류(색인본이 아님, 자료 간 접두어 겹침, 미승인 잠정안 결정 파일 포함)
+//       · [확인 필요](종료 코드에 영향 없음, --strict 이면 1): 수치·시각·연도 없는 날짜·부인↔인정·말한 사람이 근거 줄과 다른 듯한 곳(fact_checks.mjs)
+// 종료 코드: 0 통과 · 1 지적 있음(--strict: [확인 필요] 포함) · 2 사용법·파일·인코딩 오류(색인본이 아님, 자료 간 접두어 겹침, 미승인 잠정안 결정 파일 포함)
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ZERO_WIDTH_RE, citationTokens, expandCitation, findLookalikeMarkers, lineKinds, normalizeHorizSpace, readIndexedLines, stripZeroWidth, unclosedFenceLine } from './index_sentences.mjs';
+import { ZERO_WIDTH_RE, citationTokens, expandCitation, findLookalikeMarkers, lineKinds, normalizeHorizSpace, normalizeText, readIndexedLines, stripZeroWidth, unclosedFenceLine } from './index_sentences.mjs';
+import { compareStatement, compareValues, extractValues, lineSpeakers, mergeValues, rolesIn } from './fact_checks.mjs';
 
 // 허용값: evidence-matrix-report/scripts/gate.mjs 와 같아야 한다(tests/run_tests.sh 가 대조)
 export const TREATMENTS = ['본안', '부수 사항', '제외'];
@@ -80,8 +82,17 @@ const UNSURE_DATE_RE = /\[(?:확인 필요|보강 확인 필요)/;
 const SECTION_TITLE_PAT = String.raw`(?:사건\s*개요|진술\s*대조(?:표)?|대조표|확인된\s*사실|쟁점별(?:\s*판단|\s*정리|\s*검토)?|판단(?:[ \t]*(?:및|과)[ \t]*결론)?|결론|조치(?:[ \t]*(?:사항|의견|방향|계획))?)`;
 const MAJOR_SECTION_END = String.raw`(?=$|[ \t]*(?:[(（:：]|(?:및|과|·)[ \t]))`;
 const MAJOR_SECTION_RE = new RegExp(`^(?:[ⅠⅡⅢⅣⅤ]\\.|(?:I{1,3}|IV|V)\\.|(?:[1-5]\\.[ \\t]*)?${SECTION_TITLE_PAT}${MAJOR_SECTION_END})`);
-const isConfirmedFactSection = (s) => /확인된\s*사실/.test(s);
-const isPreJudgmentSection = (s) => /사건\s*개요|대조표|진술\s*대조|확인된\s*사실/.test(s);
+// Ⅲ 구간: 「확인된 사실」이 표준이고 「Ⅲ. 사실관계」「Ⅲ. 인정된 사실」도 같은 구간으로 본다
+const FACT_SECTION_RE = /확인된\s*사실|(?:^|\s)(?:Ⅲ|III|3)\.[ \t]*(?:인정(?:된|되는)?[ \t]*)?사실(?:[ \t]*관계)?/;
+const isConfirmedFactSection = (s) => FACT_SECTION_RE.test(s);
+const isMatrixSection = (s) => /대조표|진술\s*대조/.test(s);
+const isPreJudgmentSection = (s) => /사건\s*개요/.test(s) || isMatrixSection(s) || isConfirmedFactSection(s);
+// 「#」 없이 쓴 대단원 제목(**Ⅲ. 확인된 사실**, Ⅲ. 확인된 사실): 로마 숫자와 표준 제목이 함께 있는 짧은 줄만 제목으로 본다
+const PLAIN_MAJOR_RE = new RegExp(`^(?:[ⅠⅡⅢⅣⅤ]|I{1,3}|IV|V)\\.[ \\t]*(?:${SECTION_TITLE_PAT}|(?:인정(?:된|되는)?[ \\t]*)?사실(?:[ \\t]*관계)?)${MAJOR_SECTION_END}[^\\n.|]{0,30}$`);
+function plainMajorTitle(line) {
+  const bare = line.replace(/^[ ]{0,3}(\*\*|__)(.*)\1[ \t]*$/, '$2').trim();
+  return /^(?: {4}|\t)/.test(line) || !PLAIN_MAJOR_RE.test(bare) ? '' : bare;
+}
 const isActionSection = (s) => /(?:^|[.\s])(?:Ⅴ|V|5)\.[^(\n]*조치|(?:^|[.\s])조치(?:[ \t]*(?:사항|의견|방향|계획))?(?:$|[ \t]*(?:[(（:：]|(?:및|과|·)[ \t]))/.test(s);
 const IMP_KEYWORD_RE = /제도[ \t]*개선/;
 const NEG_ADNOM_TAIL = String.raw`[ \t]*(?:것(?:으로|이|임|이라(?=[ \t,.]|$)|$)|바(?:로|임)?(?=[ \t,.]|$)|점(?:을|이|에서)?(?=[ \t,.]|$)|취지|편(?:이|임)|듯)`;
@@ -131,10 +142,11 @@ const VERDICT_LINE_RE = /^최종[ \t]*판정[ \t]*[:：][ \t]*(.*?)[ \t]*$/;
 const ACTION_LINE_RE = /^조치[ \t]*방향[ \t]*[:：][ \t]*(.*?)[ \t]*$/;
 
 const USAGE = [
-  '사용법: node check_draft.mjs --src <색인본.md> [--src <색인본.md> ...] [--reg <규정.md> ...] [--decisions decisions.json] <초안.md>',
+  '사용법: node check_draft.mjs --src <색인본.md> [--src <색인본.md> ...] [--reg <규정.md> ...] [--decisions decisions.json] [--strict] <초안.md>',
   '  --src        index_sentences.mjs index 로 색인한 원문. 자료가 여럿이면 자료마다 다른 --prefix 로 색인한 파일',
   '  --reg        규정 원문 파일(선택, 여러 개 가능). 주면 초안의 규정 문구 인용도 원문과 대조',
   '  --decisions  gate.mjs 를 통과한 조사관 결정 파일. 주면 최종 판정·조치 방향·제도개선 권고도 대조',
+  '  --strict     [확인 필요](수치·시각·연도 없는 날짜·부인↔인정·말한 사람)가 남아 있어도 종료 코드 1로 끝낸다',
   '  초안.md      보고서 초안 또는 1단계 대조표',
 ].join('\n');
 
@@ -148,7 +160,7 @@ function readUtf8(file, what) {
     throw new UsageError(`${what}을(를) 읽지 못했습니다: ${file} (${err.code || err.message})`);
   }
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, '').replace(/\r\n?/g, '\n').normalize('NFC');
+    return normalizeText(new TextDecoder('utf-8', { fatal: true }).decode(buf));
   } catch {
     throw new UsageError(`"${file}" 이(가) UTF-8 인코딩이 아닙니다. CP949(EUC-KR) 등으로 저장된 파일이면 UTF-8로 다시 저장해 주세요.`);
   }
@@ -363,6 +375,10 @@ function withoutAllQuotes(line) {
   return out + noDbl.slice(pos);
 }
 const cleanFixedLine = (line) => line.replace(/[*`]/g, '').replace(/^[ \t]*(?:(?:[-+][ \t]+)|(?:>[ \t]*))*/, '').trim();
+// 큰따옴표·낫표 인용문을 같은 길이의 빈칸으로(인용문은 따로 대조한다)
+const blankQuotes = (line) => line.replace(QUOTE_RE, (m) => ' '.repeat(m.length)).replace(SINGLE_QUOTE_SPAN_RE, (m) => ' '.repeat(m.length));
+const CITE_TEXT_RE = /\[[^\[\]\n]*S\d+[^\[\]\n]*\]/g;
+const splitCells = (row) => row.trim().replace(/^\|/, '').replace(/\|[ \t]*$/, '').split('|');
 function isBoldLabel(body) {
   const m = body.match(BOLD_LABEL_RE);
   if (!m) return false;
@@ -371,6 +387,25 @@ function isBoldLabel(body) {
 }
 
 // 원문 색인본 → 접두어별 { 번호 → 원문 줄 }. 색인본이 아니거나 번호가 겹치면 UsageError
+// 수치·시각을 찾을 글: 날짜(연월일·월일)를 빈칸으로 바꾼다. 월일은 따로 모아 돌려준다
+function splitDates(text) {
+  const dateText = normalizeDateChars(text);
+  const found = findDates(dateText);
+  let rest = '';
+  let pos = 0;
+  for (const d of found) {
+    if (d.from >= pos) rest += `${dateText.slice(pos, d.from)} `;
+    pos = Math.max(pos, d.to);
+  }
+  rest += dateText.slice(pos);
+  const monthDays = [];
+  rest = rest.replace(MONTH_DAY_RE, (m, month, dot, ko) => {
+    monthDays.push({ raw: norm(m), md: `${Number(month)}-${Number(dot ?? ko)}`, valid: isValidDate(2024, Number(month), Number(dot ?? ko)) });
+    return ' ';
+  });
+  return { found, monthDays, rest };
+}
+
 export function loadSources(files) {
   const sources = new Map();
   const dates = new Set();
@@ -400,17 +435,11 @@ export function loadSources(files) {
       throw new UsageError(`"${file}" 에 같은 번호가 여러 줄에 있습니다(${[...new Set(dup)].join(', ')}). 위조되었거나 손으로 고친 색인본일 수 있습니다.`);
     }
     // 연도까지 적힌 날짜를 뺀 나머지 글에서만 연도 없는 날짜를 찾는다
-    const dateText = normalizeDateChars(text);
-    let rest = '';
-    let pos = 0;
-    for (const d of findDates(dateText)) {
-      if (!d.invalid) dates.add(d.key);
-      if (d.from >= pos) rest += `${dateText.slice(pos, d.from)} `;
-      pos = Math.max(pos, d.to);
-    }
-    rest += dateText.slice(pos);
-    for (const d of rest.matchAll(MONTH_DAY_RE)) monthDays.add(`${Number(d[1])}-${Number(d[2] ?? d[3])}`);
-    sources.set(prefix, { file, lines });
+    const split = splitDates(text);
+    for (const d of split.found) if (!d.invalid) dates.add(d.key);
+    for (const d of split.monthDays) monthDays.add(d.md);
+    const values = new Map([...lines].map(([num, t]) => [num, extractValues(splitDates(t).rest, { source: true })]));
+    sources.set(prefix, { file, lines, values, speakers: lineSpeakers(text, entries) });
   }
   return { sources, dates, monthDays };
 }
@@ -419,14 +448,42 @@ export function loadRegulations(files) {
   return files.map((file) => norm(normalizeHorizSpace(stripZeroWidth(readUtf8(file, '규정 파일')))));
 }
 
+// 한 글자 인용("응"): QUOTE_RE 는 두 글자부터 잡으므로 따로 찾아 사람 확인을 안내한다
+const ONE_CHAR_QUOTE_RE = /["“]([가-힣A-Za-z0-9])["”]/g;
+// 짝이 맞지 않는 큰따옴표: 같은 줄에서 닫히지 않은 마지막 여는 따옴표의 위치(없으면 -1)
+function openQuoteAt(line) {
+  const rest = line.replace(QUOTE_RE, (m) => ' '.repeat(m.length)).replace(ONE_CHAR_QUOTE_RE, (m) => ' '.repeat(m.length));
+  const marks = [...rest.matchAll(/["“”]/g)].filter((m) => !(m[0] === '"' && /\d$/.test(rest.slice(0, m.index))));
+  return marks.length % 2 === 1 && marks[marks.length - 1][0] !== '”' ? marks[marks.length - 1].index : -1;
+}
+const MAX_QUOTE_LINES = 4;
+
+// 줄을 「앞 문장 + 이어 붙은 근거 번호 묶음」으로 나눈다. 근거 번호를 문장 앞에 쓴 줄은 뒤 문장을 짝짓는다
+const LEAD_ONLY_RE = /^[\s\-*•·]*(?:\d{1,2}[.)])?[\s\-*•·]*$/;
+function citeSegments(line, tokens) {
+  const groups = [];
+  for (const { token, index } of tokens) {
+    const prev = groups[groups.length - 1];
+    if (prev && /^[\s,·]*$/.test(line.slice(prev.to, index))) { prev.tokens.push(token); prev.to = index + token.length; }
+    else groups.push({ tokens: [token], from: index, to: index + token.length });
+  }
+  const leading = groups.length > 0 && LEAD_ONLY_RE.test(line.slice(0, groups[0].from));
+  return groups.map((g, i) => ({
+    tokens: g.tokens,
+    from: g.from,
+    text: leading ? line.slice(g.to, i + 1 < groups.length ? groups[i + 1].from : undefined) : line.slice(i ? groups[i - 1].to : 0, g.from),
+  }));
+}
+
 function quoteSegments(quote) {
   return norm(quote).split(/…|\.{3}/).map((seg) => seg.replace(/^[\s.,!?·]+|[\s.,!?·]+$/g, '')).filter((seg) => seg.length >= 2);
 }
 
 export function checkDraft(draftText, { sources, dates, monthDays = new Set(), regTexts = [] }, decisions = null) {
   const issues = [];
+  const checks = []; // 표현만 보고 견준 결과: 틀렸다고 단정하지 않고 사람 확인을 요청한다
   const notes = [];
-  const lines = draftText.split('\n');
+  const lines = normalizeText(draftText).split('\n');
   const kinds = lineKinds(draftText);
   const openFence = unclosedFenceLine(draftText);
   if (openFence) {
@@ -434,6 +491,11 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
   }
   const allTexts = [...sources.values()].flatMap((s) => [...s.lines.values()]);
   const knownPrefixes = [...sources.keys()].map(prefixName).join(', ');
+  const allValues = mergeValues([...sources.values()].flatMap((s) => [...s.values.values()]));
+  const allMonthDays = new Set([...monthDays, ...[...dates].map((key) => key.split('-').slice(1).map(Number).join('-'))]);
+  const regValues = mergeValues(regTexts.map((t) => extractValues(splitDates(t).rest, { source: true })));
+  const uncompared = []; // 수치·시각이 있지만 근거 번호가 없어 견주지 못한 줄
+  let headerRoles = []; // 표 머리글이 정한 칸별 진술자(「피신고인 진술」)
   let section = '';
   let issueId = '';
   let citeCount = 0;
@@ -447,7 +509,14 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
   let pendingImprovementHead = false;
   let impHeadLevel = 0;
   let fencedCite = false;
+  let sawFacts = false;
+  let sawMatrix = false;
+  let quoteTail = null; // 앞 줄에서 열린 큰따옴표를 이어 받는 중(줄바꿈된 인용문)
 
+  const reportOpenQuote = () => {
+    notes.push(`${quoteTail.idx + 1}번째 줄: 큰따옴표가 닫히지 않아 인용문을 대조하지 못했습니다. 따옴표를 닫고 다시 실행하세요.`);
+    quoteTail = null;
+  };
   lines.forEach((raw, idx) => {
     const at = `${idx + 1}번째 줄`;
     ZERO_WIDTH_RE.lastIndex = 0;
@@ -462,7 +531,8 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
       && !VERDICT_LINE_RE.test(cleanFixedLine(normRaw))
       && !ACTION_LINE_RE.test(cleanFixedLine(normRaw))) return;
     if (kinds[idx] === 'fence' && FENCE_DELIM_RE.test(normRaw)) return;
-    const heading = normRaw.match(HEADING_RE);
+    const plainMajor = kinds[idx] === 'body' ? plainMajorTitle(normRaw) : '';
+    const heading = plainMajor ? [normRaw, '##', plainMajor] : normRaw.match(HEADING_RE);
     const isHeading = Boolean(heading);
     if (heading) {
       const hLevel = heading[1].length;
@@ -471,6 +541,8 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
       const isMajor = hLevel <= 2 || (hLevel === 3 && MAJOR_SECTION_RE.test(headTitle));
       if (isMajor && !hasIssue) {
         section = headTitle;
+        if (isConfirmedFactSection(section)) sawFacts = true;
+        if (isMatrixSection(section)) sawMatrix = true;
         issueId = '';
         pendingImprovementHead = false;
         impHeadLevel = 0;
@@ -493,6 +565,7 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
 
     // 1. 근거 번호 실존(인라인 백틱으로 감싼 위조 번호·비표준 유사 표기 포함, 제목 줄도 점검)
     const cited = [];
+    const refs = new Map(); // 표식 → [{ label, text, speaker, values }]
     const tokens = citationTokens(textLine);
     if (kinds[idx] === 'fence' && tokens.length) fencedCite = true;
     for (const badTok of findLookalikeMarkers(rawTextLine)) {
@@ -501,6 +574,8 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
     for (const { token } of tokens) {
       const { ids, error } = expandCitation(token);
       if (error) { issues.push(`${at}: ${token} ${error}`); continue; }
+      const firstSeen = !refs.has(token);
+      if (firstSeen) refs.set(token, []);
       for (const { prefix, num } of ids) {
         citeCount += 1;
         const src = sources.get(prefix);
@@ -512,16 +587,16 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
           issues.push(`${at}: ${label(prefix, num)} 없는 근거 번호`);
         } else {
           cited.push(src.lines.get(num));
+          if (firstSeen) refs.get(token).push({ label: label(prefix, num), text: src.lines.get(num), speaker: src.speakers.get(num) || '', values: src.values.get(num) });
         }
       }
     }
 
     // 2. 인용문: 근거 번호가 있으면 그 줄들에서, 없으면 원문 전체에서 찾는다(--reg 보강은 근거 번호가 없거나 비발언 조문 인용일 때만 허용)
-    const lineForQuotes = textLine.replace(ALIAS_QUOTE_RE, ' ');
-    const pool = cited.length ? cited : allTexts;
+    let lineForQuotes = textLine.replace(ALIAS_QUOTE_RE, ' ');
     const hasRegHint = !regTexts.length && REG_CITE_HINT_RE.test(textLine);
     const hasRegCiteOnLine = REG_CITE_HINT_RE.test(textLine);
-    const checkQuote = (rawInner, isSpeechContext = false) => {
+    const checkQuote = (rawInner, isSpeechContext = false, pool = cited.length ? cited : allTexts) => {
       const textQ = norm(rawInner);
       if (BOILERPLATE_QUOTES.has(textQ)) return;
       const segs = quoteSegments(rawInner);
@@ -537,9 +612,27 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
         issues.push(`${at}: 인용 "${textQ}" ${cited.length ? '이(가) 근거 번호 원문에 없음' : '이(가) 어느 원문에도 없음'}${hint}`);
       }
     };
+    // 줄바꿈으로 나뉜 인용문: 열린 줄부터 닫히는 줄까지 이어 붙여 한 인용문으로 대조하고, 이 줄의 나머지에서 다른 인용문을 찾는다
+    if (quoteTail) {
+      const closeAt = lineForQuotes.search(/["”]/);
+      quoteTail.cited.push(...cited);
+      if (closeAt >= 0) {
+        const joined = `${quoteTail.text} ${lineForQuotes.slice(0, closeAt)}`.replace(/\[[^\[\]\n]*S\d+[^\[\]\n]*\]/g, ' ');
+        checkQuote(joined, true, quoteTail.cited.length ? quoteTail.cited : allTexts);
+        lineForQuotes = ' '.repeat(closeAt + 1) + lineForQuotes.slice(closeAt + 1);
+        quoteTail = null;
+      } else if (!lineForQuotes.trim() || isHeading || idx - quoteTail.idx >= MAX_QUOTE_LINES) {
+        reportOpenQuote();
+      } else quoteTail.text += ` ${lineForQuotes}`;
+    }
+    if (!quoteTail) {
+      const openAt = openQuoteAt(lineForQuotes);
+      if (openAt >= 0) quoteTail = { idx, text: lineForQuotes.slice(openAt + 1), cited: [...cited] };
+    }
     for (const q of lineForQuotes.matchAll(QUOTE_RE)) {
       checkQuote(q[1] ?? q[2] ?? q[3] ?? q[4], isSpeechQuoteTail(lineForQuotes.slice(q.index + q[0].length), true));
     }
+    for (const q of lineForQuotes.matchAll(ONE_CHAR_QUOTE_RE)) checkQuote(q[1]);
     const lineForSingle = lineForQuotes.replace(QUOTE_RE, (m) => ' '.repeat(m.length));
     for (const sq of extractSpeechSingleQuotes(lineForSingle)) {
       checkQuote(sq.inner, isSpeechQuoteTail(lineForSingle.slice(sq.end), true));
@@ -563,6 +656,38 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
     const isFactLine = !isHeading && body && !isTableSep && !isTableHeader && !isBoldLabel(body) && !THEMATIC_BREAK_RE.test(body);
     if (isConfirmedFactSection(section) && isFactLine && !tokens.length && !unsure) {
       issues.push(`${at}: 확인된 사실인데 근거 번호가 없음`);
+    }
+
+    // 4-1. 수치·시각·연도 없는 날짜, 부인↔인정, 말한 사람: 근거 줄과 견줘 다른 듯하면 [확인 필요]
+    if (isTableHeader) {
+      headerRoles = splitCells(body).map((cell) => (/진술|주장|소명|답변/.test(cell) ? rolesIn(cell) : new Set()));
+    } else if (!body.startsWith('|')) headerRoles = [];
+    if (!isHeading && !isTableSep && !isTableHeader && !unsureDate && !isActionSection(section)) {
+      const plain = stripEmphasisForAssert(blankQuotes(textLine));
+      const { monthDays: draftDays, rest } = splitDates(plain.replace(CITE_TEXT_RE, (m) => ' '.repeat(m.length)));
+      const values = extractValues(rest);
+      for (const d of draftDays) {
+        if (!allMonthDays.has(d.md)) checks.push(`${at}: 날짜 "${d.raw}" 이(가) ${d.valid ? '원문에 없음. 옮겨 적은 날짜인지' : '달력에 없는 날짜임. 원문을'} 확인하세요`);
+      }
+      const lineRefs = [...new Map([...refs.values()].flat().map((r) => [r.label, r])).values()];
+      const hasValues = values.clocks.length + values.counts.length > 0;
+      if (hasValues && (lineRefs.length || (!tokens.length && isPreJudgmentSection(section)))) {
+        const withReg = (v) => (hasRegCiteOnLine ? { clocks: [...v.clocks, ...regValues.clocks], keys: new Set([...v.keys, ...regValues.keys]) } : v);
+        const near = lineRefs.length ? withReg(mergeValues(lineRefs.map((r) => r.values))) : null;
+        const hint = hasRegHint ? ' (규정에 있는 수치이면 --reg <규정.md>를 함께 지정하세요)' : '';
+        for (const msg of compareValues(values, near, withReg(allValues), lineRefs.length)) checks.push(`${at}: ${msg}${hint}`);
+      } else if (hasValues && !tokens.length) uncompared.push(idx + 1);
+      if (refs.size) {
+        const cells = body.startsWith('|') ? splitCells(plain) : [plain];
+        cells.forEach((cell, c) => {
+          const cellTokens = citationTokens(cell);
+          for (const seg of citeSegments(cell, cellTokens)) {
+            const segRefs = seg.tokens.flatMap((t) => refs.get(t) || []);
+            if (!segRefs.length) continue;
+            for (const msg of compareStatement(seg.text, segRefs, headerRoles[c] || null)) checks.push(`${at}: ${msg}`);
+          }
+        });
+      }
     }
 
     // 5. 판단 전 구간의 단정 표현(큰·작은따옴표 발언 인용문 안은 제외, 굵게·기울임·백틱 우회 차단)
@@ -628,6 +753,8 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
     }
   });
 
+  if (quoteTail) reportOpenQuote();
+
   if (decisions) {
     const heldMain = new Set();
     for (const [id, d] of Object.entries(decisions.쟁점)) {
@@ -675,8 +802,17 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
   if (fencedCite) {
     notes.push('코드 블록(```/~~~) 안의 근거 번호는 index_sentences.mjs strip 에서 제거되지 않습니다. 제출본을 만들기 전에 코드 블록 표시를 빼세요.');
   }
+  if (!sawFacts && !sawMatrix) {
+    notes.push('「Ⅲ. 확인된 사실」 구간을 찾지 못해 사실 문장마다 근거 번호가 있는지는 점검하지 않았습니다. 보고서 초안이면 제목을 「## Ⅲ. 확인된 사실」로 쓰세요.');
+  }
   if (!citeCount) notes.push('초안에서 근거 번호 인용([S001], [신고-S001] 등)을 찾지 못했습니다.');
-  return { issues, notes, lines: lines.length, citeCount, quoteCount, dateCount };
+  if (uncompared.length) {
+    notes.push(`수치·시각이 있지만 근거 번호가 없어 원문과 견주지 못한 줄: ${uncompared.slice(0, 10).join(', ')}번째 줄${uncompared.length > 10 ? ` 외 ${uncompared.length - 10}줄` : ''}`);
+  }
+  if (citeCount && ![...sources.values()].some((s) => s.speakers.size)) {
+    notes.push('원문에 「## 피신고인 문답 요지」처럼 누구의 진술인지 밝힌 제목이 없어 말한 사람은 견주지 못했습니다.');
+  }
+  return { issues, checks, notes, lines: lines.length, citeCount, quoteCount, dateCount };
 }
 
 function hasInvisibleInValue(val) {
@@ -691,6 +827,26 @@ function hasInvisibleInValue(val) {
   return false;
 }
 
+// JSON.parse 는 같은 항목이 두 번 있으면 뒤의 값만 조용히 남긴다. 조사관 결정이 뒤바뀌지 않게 겹친 항목 이름을 찾는다
+function duplicateJsonKeys(text) {
+  const dup = new Set();
+  const stack = [];
+  let lastString = null;
+  for (const [tok] of String(text).matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:,]/g)) {
+    if (tok === '{') stack.push(new Set());
+    else if (tok === '[') stack.push(null);
+    else if (tok === '}' || tok === ']') stack.pop();
+    else if (tok === ':' && lastString !== null && stack[stack.length - 1]) {
+      const key = JSON.parse(lastString);
+      const keys = stack[stack.length - 1];
+      if (keys.has(key)) dup.add(key);
+      keys.add(key);
+    }
+    lastString = tok[0] === '"' ? tok : null;
+  }
+  return [...dup];
+}
+
 function loadDecisions(file) {
   const text = readUtf8(file, '결정 파일');
   ZERO_WIDTH_RE.lastIndex = 0;
@@ -702,6 +858,10 @@ function loadDecisions(file) {
     dec = JSON.parse(text);
   } catch (err) {
     throw new UsageError(`"${file}" 이 JSON 형식이 아닙니다(${err.message}). gate.mjs 로 먼저 검사하세요.`);
+  }
+  const dupKeys = duplicateJsonKeys(text);
+  if (dupKeys.length) {
+    throw new UsageError(`"${file}" 에 같은 항목이 두 번 이상 있습니다(${dupKeys.join(', ')}). gate.mjs 로 먼저 검사하세요.`);
   }
   if (hasInvisibleInValue(dec)) {
     throw new UsageError(`"${file}" 에 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다. gate.mjs 로 먼저 검사하세요.`);
@@ -749,10 +909,11 @@ function loadDecisions(file) {
 }
 
 function parseArgs(argv) {
-  const opts = { src: [], reg: [], decisions: '', files: [] };
+  const opts = { src: [], reg: [], decisions: '', strict: false, files: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '--strict') opts.strict = true;
     else if (arg === '--src' || arg === '--reg' || arg === '--decisions') {
       if (i + 1 >= argv.length) return { error: true };
       if (arg === '--src') opts.src.push(argv[++i]);
@@ -796,13 +957,16 @@ function main() {
   }
   const result = checkDraft(draft, loaded, decisions);
   const srcInfo = [...loaded.sources].map(([prefix, s]) => `${prefixName(prefix)} ${s.lines.size}줄`).join(', ');
-  console.log(`대조 완료: 원문 ${loaded.sources.size}건(${srcInfo}), 초안 ${result.lines}줄, 인용 ${result.citeCount}개, 지적 ${result.issues.length}건`);
+  console.log(`대조 완료: 원문 ${loaded.sources.size}건(${srcInfo}), 초안 ${result.lines}줄, 인용 ${result.citeCount}개, 지적 ${result.issues.length}건, 확인 필요 ${result.checks.length}건`);
   for (const msg of result.issues) console.log(`- ${msg}`);
+  for (const msg of result.checks) console.log(`[확인 필요] ${msg}`);
   for (const msg of result.notes) console.log(`[참고] ${msg}`);
-  console.log('[참고] 인원·금액·횟수·시각·이름과 문장의 뜻(부인을 인정으로 쓴 것 등)은 대조하지 않습니다. 사람이 확인하세요.');
+  console.log('[참고] 인원·금액·횟수·시각과 부인↔인정·말한 사람은 표현만 보고 견줘 놓치는 오류가 있고, 이름·장소·행위와 문장의 뜻은 대조하지 않습니다. 사람이 확인하세요.');
   if (result.issues.length) return 1;
+  if (opts.strict && result.checks.length) return 1;
   console.log(`[OK] 근거 번호 ${result.citeCount}개 · 큰따옴표 인용문 ${result.quoteCount}개 · 연월일 날짜 ${result.dateCount}개를 원문에서 찾음`
-    + (decisions ? ' · 최종 판정과 조치 방향이 조사관 결정과 같음' : ''));
+    + (decisions ? ' · 최종 판정과 조치 방향이 조사관 결정과 같음' : '')
+    + (result.checks.length ? ` · 위 [확인 필요] ${result.checks.length}건은 원문을 보고 판단하세요` : ''));
   return 0;
 }
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // 2단계 체크포인트 게이트 CLI (외부 패키지 없음, Node 18+)
 // 조사관 결정 파일(decisions.json)이 대조표의 모든 쟁점을 정해진 값으로 채웠을 때만 3단계 입력(조사관 확정 사항)을 낸다.
-// 사용법: node gate.mjs <대조표.md> <decisions.json> [--skill evidence-matrix-report/SKILL.md] > 3단계_입력.md
+// 사용법: node gate.mjs <대조표.md> <decisions.json> [--src <색인본.md> ...] [--skill evidence-matrix-report/SKILL.md] > 3단계_입력.md
+// --src 를 주면 대조표의 근거 번호·인용문·날짜를 원문과 대조해, 틀린 대조표를 보고 내린 결정이 다음 단계로 넘어가지 않게 한다
 // 종료 코드: 0 통과(표준 출력에 3단계 입력) · 1 차단(표준 출력 없음, 사유는 표준 오류) · 2 사용법·파일·인코딩 오류
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // 허용값: SKILL.md 2단계 체크포인트와 같아야 한다(tests/run_tests.sh 가 check_draft.mjs·SKILL.md 와 대조)
 export const TREATMENTS = ['본안', '부수 사항', '제외'];
@@ -25,15 +26,19 @@ const HTML_ISSUE_HEAD_RE = /^[ ]{0,3}<h[1-6]\b[^>]*>[^\n]*(?:쟁점[ \t]*\d+|\[[
 const PLAIN_NON_HEADING_ISSUE_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d+[.)][ \t]+)?쟁점[ \t]*\d+[ \t]*[:：]/;
 const PLAIN_ID_LINE_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d+[.)][ \t]+)?\[([IiＩｉ]\d+)\]/;
 const FENCE_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
-// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([I​2] 쟁점 숨김 우회 차단)
+// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([I\u200b2] 쟁점 숨김 우회 차단)
 const ZERO_WIDTH_RE = /[\p{Cf}\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
 const UNICODE_HSPACE_RE = /[\p{Zs}]/gu;
+// 줄바꿈: CRLF·CR 과 유니코드 줄 구분 문자(U+2028·U+2029·U+0085)를 모두 한 줄 끝으로 본다
+const LINE_BREAK_RE = /\r\n?|[\u2028\u2029\u0085]/g;
 const DISCIPLINE_ACTIONS = ['중징계 요구', '경징계 요구', '징계·시정 요구', '일부 요구 · 일부 기각'];
 
 const USAGE = [
-  '사용법: node gate.mjs <대조표.md> <decisions.json> [--skill SKILL.md] > 3단계_입력.md',
+  '사용법: node gate.mjs <대조표.md> <decisions.json> [--src 색인본.md ...] [--skill SKILL.md] > 3단계_입력.md',
   '  대조표.md       1단계 출력(「#### 쟁점 N: [I1] 제목」 아래 4열 대조표)',
   '  decisions.json  조사관 결정(쟁점별 처리·결론·논거, 전체_조치, 제도개선_권고, 잠정안_허용)',
+  '  --src           대조표가 근거로 삼은 색인본(여러 개 가능). 주면 근거 번호·인용문·날짜를 원문과 대조하고 틀리면 차단',
+  '                  (investigation-guardrail 스킬 폴더가 이 스킬 폴더와 나란히 있어야 함)',
   '  --skill         evidence-matrix-report/SKILL.md 의 3단계 지시를 3단계 입력에 덧붙인다',
   '  통과하면 표준 출력에 3단계 입력을 내고, 차단되면 아무것도 내지 않는다(리디렉션한 파일은 0바이트).',
 ].join('\n');
@@ -48,7 +53,7 @@ function readUtf8(file, what) {
     throw new UsageError(`${what}을(를) 읽지 못했습니다: ${file} (${err.code || err.message})`);
   }
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, '').replace(/\r\n?/g, '\n').normalize('NFC');
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^\uFEFF/, '').replace(LINE_BREAK_RE, '\n').normalize('NFC');
   } catch {
     throw new UsageError(`"${file}" 이(가) UTF-8 인코딩이 아닙니다. CP949(EUC-KR) 등으로 저장된 파일이면 UTF-8로 다시 저장해 주세요.`);
   }
@@ -237,6 +242,26 @@ function hasInvisibleInValue(val) {
   return false;
 }
 
+// JSON.parse 는 같은 항목이 두 번 있으면 뒤의 값만 조용히 남긴다. 조사관 결정이 뒤바뀌지 않게 겹친 항목 이름을 찾는다
+export function duplicateJsonKeys(text) {
+  const dup = new Set();
+  const stack = [];
+  let lastString = null;
+  for (const [tok] of String(text).matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:,]/g)) {
+    if (tok === '{') stack.push(new Set());
+    else if (tok === '[') stack.push(null);
+    else if (tok === '}' || tok === ']') stack.pop();
+    else if (tok === ':' && lastString !== null && stack[stack.length - 1]) {
+      const key = JSON.parse(lastString);
+      const keys = stack[stack.length - 1];
+      if (keys.has(key)) dup.add(key);
+      keys.add(key);
+    }
+    lastString = tok[0] === '"' ? tok : null;
+  }
+  return [...dup];
+}
+
 // 결정 파일 검사. 차단 사유 목록을 돌려준다
 export function checkDecisions(dec, issues) {
   const errors = [];
@@ -328,7 +353,7 @@ export function stage3Instructions(skillText) {
 }
 
 function parseArgs(argv) {
-  const opts = { files: [], skill: '', hasSkill: false };
+  const opts = { files: [], src: [], skill: '', hasSkill: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
@@ -339,6 +364,10 @@ function parseArgs(argv) {
     } else if (arg.startsWith('--skill=')) {
       opts.skill = arg.slice('--skill='.length);
       opts.hasSkill = true;
+    } else if (arg === '--src' || arg.startsWith('--src=')) {
+      const v = arg === '--src' ? argv[++i] : arg.slice('--src='.length);
+      if (!v || v.startsWith('--')) return { error: true };
+      opts.src.push(v);
     } else if (arg.startsWith('-')) return { error: true };
     else opts.files.push(arg);
   }
@@ -346,7 +375,24 @@ function parseArgs(argv) {
   return opts;
 }
 
-function main() {
+// 대조표 원문 대조는 investigation-guardrail 의 check_draft.mjs 를 그대로 쓴다(같은 검사를 두 벌 두지 않음). --src 를 줄 때만 불러온다
+async function checkMatrixSources(matrixText, srcFiles) {
+  const here = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
+  const tool = path.resolve(here, '../../investigation-guardrail/scripts/check_draft.mjs');
+  if (!fs.existsSync(tool)) {
+    throw new UsageError('--src 대조에는 investigation-guardrail 스킬이 필요합니다. 두 스킬 폴더를 나란히 두거나, check_draft.mjs 를 따로 실행하세요.');
+  }
+  const { checkDraft, loadSources } = await import(pathToFileURL(tool).href);
+  let sources;
+  try {
+    sources = loadSources(srcFiles);
+  } catch (err) {
+    throw new UsageError(err.message);
+  }
+  return checkDraft(matrixText, sources);
+}
+
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) { console.log(USAGE); return 0; }
   if (opts.error) { console.error(USAGE); return 2; }
@@ -354,6 +400,7 @@ function main() {
   let matrixText;
   let decisionsText;
   let instructions = '';
+  let sourceCheck = null;
   try {
     matrixText = readUtf8(matrixPath, '대조표');
     decisionsText = readUtf8(decisionsPath, '결정 파일');
@@ -361,6 +408,7 @@ function main() {
       instructions = stage3Instructions(readUtf8(opts.skill, 'SKILL.md'));
       if (!instructions) throw new UsageError(`"${opts.skill}" 에서 「### 3단계」 지시를 찾지 못했습니다. evidence-matrix-report/SKILL.md 를 지정하세요.`);
     }
+    if (opts.src.length) sourceCheck = await checkMatrixSources(matrixText, opts.src);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
     console.error(`오류: ${err.message}`);
@@ -373,6 +421,9 @@ function main() {
   let dec = null;
   try {
     dec = JSON.parse(decisionsText);
+    for (const key of duplicateJsonKeys(decisionsText)) {
+      errors.push(`decisions.json 에 "${key}" 항목이 두 번 이상 있습니다. 하나만 남기세요(뒤의 값만 적용되어 결정이 뒤바뀔 수 있음).`);
+    }
   } catch (err) {
     errors.push(`decisions.json 이 JSON 형식이 아님: ${err.message}`);
   }
@@ -381,6 +432,13 @@ function main() {
     errors.push('decisions.json 에 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다.');
   }
   if (dec !== null) errors.push(...checkDecisions(dec, issues));
+  if (sourceCheck) {
+    errors.push(...sourceCheck.issues.map((msg) => `대조표 원문 대조: ${msg}`));
+    if (!sourceCheck.citeCount) errors.push('대조표 원문 대조: 근거 번호가 하나도 없습니다. 칸마다 [신고-S001] 같은 근거 번호를 다세요.');
+    for (const msg of sourceCheck.checks || []) console.error(`[확인 필요] 대조표 ${msg}`);
+  } else {
+    console.error('[참고] 대조표의 근거 번호·인용문은 원문과 대조하지 않았습니다. --src <색인본.md> 를 주면 함께 대조합니다.');
+  }
   if (errors.length) {
     for (const msg of errors) console.error(`[차단] ${msg}`);
     console.error('결과: 3단계 입력을 만들지 않았습니다. 조사관이 대조표·decisions.json 을 고친 뒤 다시 실행하세요.');
@@ -401,4 +459,4 @@ function isDirectRun() {
   }
 }
 
-if (isDirectRun()) process.exitCode = main();
+if (isDirectRun()) process.exitCode = await main();

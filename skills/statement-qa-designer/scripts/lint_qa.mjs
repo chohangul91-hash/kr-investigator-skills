@@ -40,7 +40,7 @@ const TWO_SENT_PREMISE_RE = new RegExp(
 const KO_DATE_DOT_RE = /(?<!\d)(\d{1,4})\.[ \t]*(\d{1,2})\.(?:[ \t]*(\d{1,2})\.)?/g;
 // 날짜 점(.)을 슬래시(/)로 1:1 치환해 문자열 길이를 보존함으로써 인덱스 오프셋 드리프트를 원천 차단한다
 const maskKoDateDots = (s) => s.replace(KO_DATE_DOT_RE, (m) => m.replace(/\./g, '/'));
-// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) (갑​질 우회 차단)
+// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) (갑\u200b질 우회 차단)
 const ZERO_WIDTH_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
 const UNICODE_HSPACE_RE = /[\p{Zs}]/gu;
 // 의문사가 없는 예·아니요 질문을 「~죠?」「~지요?」「~아니에요?」로 맺으면 확인을 구하는 유도로 본다
@@ -51,8 +51,13 @@ const TAG_ENDING_RE = /[가-힣]{0,2}(?:죠|(?<![는은인던신])지요|잖아�
 const INTERROGATIVE_RE = /언제(?![나든])|어디(?!까지나|든)|누구(?![나든])|(?<![가-힣])누가(?![가-힣])|무엇(?!보다|이든|이나)|(?<![가-힣])왜(?:(?![가-힣])|(?=요|인지|냐고))|어떻게(?!든)|몇\s*(?:시|명|번|회)/g;
 // 「~죠?」 유도 판정에서 열린 질문(어디에 계셨죠?)을 빼기 위한 넓은 의문사 목록
 const OPEN_QUESTION_RE = /언제(?![나든])|어디(?!까지나|든)|누구(?![나든])|(?<![가-힣])누가(?![가-힣])|무엇(?!보다|이든|이나)|(?<![가-힣])왜(?:(?![가-힣])|(?=요|인지|냐고))|어떻게(?!든)|어떤|어느|무슨|얼마|몇/;
+// 줄바꿈: CRLF·CR 과 유니코드 줄 구분 문자(U+2028·U+2029·U+0085, 워드·PDF 복사본에 섞임)를 모두 한 줄 끝으로 본다
+const LINE_BREAK_RE = /\r\n?|[\u2028\u2029\u0085]/g;
+const FW_NUM_RE = /[０-９．（）]/g;
 const FORMAT_PREFIX_RE = /^[ \t]*(?:[-*][ \t]+|#{1,6}[ \t]+|\*\*)/;
-const ANSWER_LINE_RE = /(?:^|\n)[ \t]*(?:답|답변|A)\s*[：:]/i;
+const ANSWER_LINE_PAT = String.raw`[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(?:답변|답|A)(?:\*\*|__)?\s*[：:]`;
+const ANSWER_LINE_RE = new RegExp(`(?:^|\\n)${ANSWER_LINE_PAT}`, 'i');
+const ANSWER_LINE_START_RE = new RegExp(`^${ANSWER_LINE_PAT}`, 'i');
 // 인정·부인, 맞음·아님 등 양쪽 선택지를 나란히 묻는 중립 구간
 const ASK_END = String.raw`(?:합니까|하(?:십니까|시나요|나요|세요|시겠습니까|시|십니|십)?)`;
 const ASK_OR = String.raw`[\s,，·/]+(?:(?:또는|아니면|혹은)\s*)?`;
@@ -184,18 +189,48 @@ const Q_NUM_PAT = String.raw`\d+(?:\s*[-–의]\s*\d+)?`;
 const Q_SPLIT_RE = new RegExp(`\\n(?=[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*${Q_NUM_PAT}\\s*[.)：:])`, 'i');
 const Q_HEAD_RE = new RegExp(`^[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*(${Q_NUM_PAT})\\s*[.)：:](?:\\*\\*)?[ \\t]*([\\s\\S]*)`, 'i');
 const Q_LINE_RE = new RegExp(`^[ \\t]*(?:[-*][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*)?(?:문|질문|Q)\\s*${Q_NUM_PAT}\\s*[.)：:]`, 'i');
+// 문항처럼 썼지만 「문 N.」 형식이 아닌 줄(「문 2 귀하는…」「문항 2.」「문: …」「(문 2)」「추가 질문: …」).
+// 본문의 언급(「문 1에서 말한」「문 3의 답변」)은 번호 바로 뒤에 조사가 붙으므로 걸리지 않는다
+const Q_SUSPECT_RE = /^[ \t]*(?:[-*][ \t]+|#{1,6}[ \t]+)?(?:\*\*|__)?[(（[【〔]?[ \t]*(?:(?:추가[ \t]*|보충[ \t]*)?(?:문항|질문|문)[ \t]*\d+(?=[ \t]*(?:[)）\]】〕,，、·]|[ \t]\S|\*\*|__|$))|(?:추가[ \t]*|보충[ \t]*)?(?:질문|문)[ \t]*[:：]|(?:추가|보충)[ \t]*(?:질문|문항)[ \t]*[:：]?[ \t]*\S|문항[ \t]*\d+[ \t]*[.:：])/;
 const MAX_Q_LEN = 180;
 const MIN_Q_PER_ISSUE = 3;
 const MAX_Q_PER_ISSUE = 6;
 
+// 문항으로 읽지 못해 점검에서 빠지는 질문 줄. 이런 줄은 앞 문항의 답란에 묻혀 [OK] 로 보이므로 반드시 알린다
+//  - 문항처럼 쓴 줄(Q_SUSPECT_RE)
+//  - 답란(「답 :」)이 있는데 그 앞에 문항 머리가 없는 줄: 번호 목록(「2) …」「② …」)으로 쓴 질문
+function findUnreadQuestions(text) {
+  const found = new Map();
+  const add = (idx, line) => found.set(idx, line.trim().slice(0, 30));
+  let open = false; // 문항 머리를 읽었고 아직 답란이 나오지 않음
+  let last = null; // 답란 바로 앞의 본문 줄
+  text.split('\n').forEach((line, idx) => {
+    if (!line.trim()) return;
+    if (Q_LINE_RE.test(line)) { open = true; last = null; return; }
+    if (ANSWER_LINE_START_RE.test(line)) {
+      if (!open && last && !/^[ \t]*#{1,6}[ \t]/.test(last.line)) add(last.idx, last.line);
+      open = false;
+      last = null;
+      return;
+    }
+    if (Q_SUSPECT_RE.test(line)) { add(idx, line); open = true; last = null; return; }
+    last = { idx, line };
+  });
+  return [...found].sort((a, b) => a[0] - b[0]).map(([idx, found30]) => ({ line: idx + 1, text: found30 }));
+}
+
 export function lintQA(text) {
-  const rawClean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').normalize('NFC');
+  const rawClean = String(text || '').replace(/^\uFEFF/, '').replace(LINE_BREAK_RE, '\n').normalize('NFC');
   const issues = [];
   ZERO_WIDTH_RE.lastIndex = 0;
   if (ZERO_WIDTH_RE.test(rawClean)) {
     issues.push('문서에 보이지 않는 제어문자(제로폭·양방향 문자·제어문자 등)가 들어 있습니다 — 복사·붙여넣기 혼입이나 점검 우회 여부를 확인하세요.');
   }
-  const clean = rawClean.replace(ZERO_WIDTH_RE, '').replace(UNICODE_HSPACE_RE, ' ');
+  const clean = rawClean.replace(ZERO_WIDTH_RE, '').replace(UNICODE_HSPACE_RE, ' ')
+    .replace(FW_NUM_RE, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  for (const { line, text: found } of findUnreadQuestions(clean)) {
+    issues.push(`${line}번째 줄: 문항으로 읽지 못한 질문("${found}") — 점검하지 못했습니다. 줄 맨 앞을 "문 N." 형식으로 고치세요.`);
+  }
   const blocks = clean.split(Q_SPLIT_RE).filter(Boolean);
   let qCount = 0;
   const seenNums = new Set();
@@ -217,7 +252,7 @@ export function lintQA(text) {
     }
     // '답 :' 이전의 질문 본문만 추출
     const qBody = itemBlock
-      .split(/(?:^|\n)[ \t]*(?:(?:[-*][ \t]+)?(?:\*\*)?(?:답|답변|A)\s*[：:])/i)[0]
+      .split(ANSWER_LINE_RE)[0]
       .trim();
     const label = `문 ${num}`;
     if (!qBody) {
