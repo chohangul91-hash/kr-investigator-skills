@@ -377,7 +377,8 @@ function withoutAllQuotes(line) {
 const cleanFixedLine = (line) => line.replace(/[*`]/g, '').replace(/^[ \t]*(?:(?:[-+][ \t]+)|(?:>[ \t]*))*/, '').trim();
 // 큰따옴표·낫표 인용문을 같은 길이의 빈칸으로(인용문은 따로 대조한다)
 const blankQuotes = (line) => line.replace(QUOTE_RE, (m) => ' '.repeat(m.length)).replace(SINGLE_QUOTE_SPAN_RE, (m) => ' '.repeat(m.length));
-const CITE_TEXT_RE = /\[[^\[\]\n]*S\d+[^\[\]\n]*\]/g;
+// 닫는 대괄호가 있는지 먼저 본다. 없으면 S숫자마다 줄 끝까지 다시 훑어 길이의 제곱으로 느려진다
+const CITE_TEXT_RE = /\[(?=[^\[\]\n]*\])[^\[\]\n]*S\d+[^\[\]\n]*\]/g;
 const splitCells = (row) => row.trim().replace(/^\|/, '').replace(/\|[ \t]*$/, '').split('|');
 function isBoldLabel(body) {
   const m = body.match(BOLD_LABEL_RE);
@@ -617,7 +618,7 @@ export function checkDraft(draftText, { sources, dates, monthDays = new Set(), r
       const closeAt = lineForQuotes.search(/["”]/);
       quoteTail.cited.push(...cited);
       if (closeAt >= 0) {
-        const joined = `${quoteTail.text} ${lineForQuotes.slice(0, closeAt)}`.replace(/\[[^\[\]\n]*S\d+[^\[\]\n]*\]/g, ' ');
+        const joined = `${quoteTail.text} ${lineForQuotes.slice(0, closeAt)}`.replace(CITE_TEXT_RE, ' ');
         checkQuote(joined, true, quoteTail.cited.length ? quoteTail.cited : allTexts);
         lineForQuotes = ' '.repeat(closeAt + 1) + lineForQuotes.slice(closeAt + 1);
         quoteTail = null;
