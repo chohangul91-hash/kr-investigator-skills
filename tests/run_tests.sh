@@ -16,6 +16,7 @@ CHECK_JS="$ROOT/skills/investigation-guardrail/scripts/check_draft.mjs"
 GATE_JS="$ROOT/skills/evidence-matrix-report/scripts/gate.mjs"
 LINT_JS="$ROOT/skills/statement-qa-designer/scripts/lint_qa.mjs"
 REGS_PY="$ROOT/skills/investigation-guardrail/scripts/search_regs.py"
+TIME_PY="$ROOT/tests/time_limit.py"
 SAMPLE_CASE_1="$ROOT/examples/synthetic-case/01_신고서.md"
 SAMPLE_CASE_2="$ROOT/examples/synthetic-case/02_진술요지_및_증거.md"
 SAMPLE_REG="$ROOT/examples/sample-regulation.md"
@@ -42,6 +43,13 @@ echo "[1/7] 구문 검사 (Node / Python, .pyc 생성 없음)"
 "$NODE_BIN" --check "$ROOT/skills/investigation-guardrail/scripts/final_check.mjs"
 "$NODE_BIN" --check "$ROOT/tests/test_v030.mjs"
 "$PY_BIN" -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$REGS_PY"
+# 속도 검사 도우미: CPU 를 오래 쓰면 99, 기다리기만 하면 통과(Windows 는 경과 시간을 재므로 뒤쪽은 건너뜀)
+assert_exit 99 "$PY_BIN" "$TIME_PY" 0.1 "$PY_BIN" -c 'import time
+while time.process_time() < 0.3: pass'
+assert_exit 7 "$PY_BIN" "$TIME_PY" 5 "$PY_BIN" -c 'raise SystemExit(7)'
+if "$PY_BIN" -c 'import resource' 2> /dev/null; then
+  assert_exit 0 "$PY_BIN" "$TIME_PY" 0.5 "$PY_BIN" -c 'import time; time.sleep(0.8)'
+fi
 
 echo "[2/7] 원문 줄 색인 부여·제거, 근거 번호 위조 차단·자료별 접두어, 투입 전 검사(preflight)"
 assert_exit 0 "$NODE_BIN" "$INDEX_JS" --help
@@ -1648,14 +1656,7 @@ assert_exit 0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/src_report.md" --src "$TMP/src
 
 # R10: preflight 이메일 정규식 선형 시간(100KB 연속 토큰 1초 미만 처리)
 "$PY_BIN" -c 'import sys; open(sys.argv[1], "w", encoding="utf-8").write("a." * 50000 + "\n")' "$TMP/v025_r10_bigtok.md"
-"$PY_BIN" -c '
-import subprocess, sys, time
-t0 = time.perf_counter()
-p = subprocess.run([sys.argv[1], sys.argv[2], sys.argv[3]], capture_output=True, text=True, timeout=15)
-dt = time.perf_counter() - t0
-assert p.returncode == 0, p.returncode
-assert dt < 1.0, f"preflight 100KB 토큰 지연: {dt:.3f}s"
-' "$NODE_BIN" "$PREFLIGHT_JS" "$TMP/v025_r10_bigtok.md"
+assert_exit 0 "$PY_BIN" "$TIME_PY" 1.0 "$NODE_BIN" "$PREFLIGHT_JS" "$TMP/v025_r10_bigtok.md"
 
 # R11 + 변이 생존 4건(M15·M19·M21·M28): 괄호형 2의2)/가), 인정하지 않으십니까, assistant:/developer:/관리자/프롬프트,
 # check_draft 오타키 거부 및 코드블록 strip [참고], gate/check_draft 결정 파일 제어문자·징계 모순 차단
@@ -2069,17 +2070,10 @@ for qn in 1 2 3 4 5 6 7; do grep -q -- "- 문 ${qn}:" "$TMP/last_out.txt"; done
 printf '문 1. 신고서에 따르면 "머리가 비었느냐", "당장 그만둬라"라고 말씀하셨다는데 사실입니까?\n답 :\n' > "$TMP/u_qa_ok_par.md"
 assert_exit 0 "$NODE_BIN" "$LINT_JS" "$TMP/u_qa_ok_par.md"
 
-# (7) R10 ReDoS 선형 시간 검증 (n=10000 < 1초)
-"$PY_BIN" - "$TMP/u_redos.md" "$NODE_BIN" "$PREFLIGHT_JS" "$CHECK_JS" "$TMP/u_src.md" << 'PYEOF'
-import subprocess, sys, time
-rf, node, pf, chk, src = sys.argv[1:6]
-open(rf, "w", encoding="utf-8").write("[" + "S1-" * 10000 + "S1!\n")
-for cmd in ([node, pf, rf], [node, chk, "--src", src, rf]):
-    t0 = time.perf_counter()
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-    dt = time.perf_counter() - t0
-    assert p.returncode == 0 and dt < 1.0, f"ReDoS regression: rc={p.returncode} dt={dt:.3f}s"
-PYEOF
+# (7) R10 ReDoS 선형 시간 검증 (닫히지 않은 근거 번호 4만 개 < 1초)
+"$PY_BIN" -c 'import sys; open(sys.argv[1], "w", encoding="utf-8").write("[" + "S1-" * 40000 + "S1!\n")' "$TMP/u_redos.md"
+assert_exit 0 "$PY_BIN" "$TIME_PY" 1.0 "$NODE_BIN" "$PREFLIGHT_JS" "$TMP/u_redos.md"
+assert_exit 0 "$PY_BIN" "$TIME_PY" 1.0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/u_src.md" "$TMP/u_redos.md"
 
 # (8) 변이 공백 11건 커버리지 (M01~M05, M11, M19, M21, M29~M31)
 # M01: YAML block_scalar(summary: |) 머리말 미색인
@@ -2215,15 +2209,11 @@ assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$TMP/r49_reg.md" "$TMP/r49_r02_bad.md
 grep -q '\[CHECK\]' "$TMP/last_out.txt" && grep -q '제5조 제99항' "$TMP/last_out.txt" && grep -q '제5조 제88항' "$TMP/last_out.txt"
 assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$TMP/r49_reg.md" "$TMP/r49_r02_ok.md" --external 인사규정
 grep -q '\[EXT\]' "$TMP/last_out.txt" && grep -q '제10조 제1항' "$TMP/last_out.txt"
-"$PY_BIN" - "$TMP/r49_redos_md.md" "$PY_BIN" "$REGS_PY" "$TMP/r49_reg.md" << 'PYEOF'
-import subprocess, sys, time
-rf, py, regpy, regmd = sys.argv[1:5]
-open(rf, "w", encoding="utf-8").write("*a " * 35000 + "\n" + "_a " * 35000 + "\n" + "~" * 35000 + "\n제5조 위반.\n")
-t0 = time.perf_counter()
-p = subprocess.run([py, "-B", regpy, "verify", regmd, rf], capture_output=True, text=True, timeout=5)
-dt = time.perf_counter() - t0
-assert p.returncode == 0 and dt < 1.0, f"search_regs ReDoS regression: rc={p.returncode} dt={dt:.3f}s"
+"$PY_BIN" - "$TMP/r49_redos_md.md" << 'PYEOF'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("*a " * 35000 + "\n" + "_a " * 35000 + "\n" + "~" * 35000 + "\n제5조 위반.\n")
 PYEOF
+assert_exit 0 "$PY_BIN" "$TIME_PY" 1.0 "$PY_BIN" "$REGS_PY" verify "$TMP/r49_reg.md" "$TMP/r49_redos_md.md"
 
 # R03 검증
 assert_exit 1 "$NODE_BIN" "$INDEX_JS" index --prefix 신고 "$TMP/r49_r03_nbsp.md"
@@ -2503,17 +2493,14 @@ assert_exit 1 "$NODE_BIN" "$PREFLIGHT_JS" "$TMP/r54_r08_pf_bad.md"
 grep -q '1, 2, 3번째 줄' "$TMP/last_out.txt"
 assert_exit 0 "$NODE_BIN" "$INDEX_JS" strip "$TMP/r54_r08_long.md"
 [ "$(cat "$TMP/last_out.txt")" = "발언 확인 끝" ] || { echo "FAIL: R08 80자 초과 표식 strip 미제거" >&2; exit 1; }
-"$PY_BIN" - "$TMP/r54_redos_brk.md" "$TMP/r54_redos_q.md" "$NODE_BIN" "$PREFLIGHT_JS" "$INDEX_JS" "$CHECK_JS" "$TMP/u_src.md" << 'PYEOF'
-import subprocess, sys, time
-fb, fq, node, pf, idx, chk, src = sys.argv[1:8]
-open(fb, "w", encoding="utf-8").write("[" * 50000 + "S001]\n")
-open(fq, "w", encoding="utf-8").write("## Ⅰ. 사건 개요\n- " + '"a“b' * 15000 + "\n")
-for cmd in ([node, pf, fb], [node, idx, "strip", fb], [node, chk, "--src", src, fq]):
-    t0 = time.perf_counter()
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-    dt = time.perf_counter() - t0
-    assert dt < 1.0, f"R08/R04 ReDoS regression: rc={p.returncode} dt={dt:.3f}s"
+"$PY_BIN" - "$TMP/r54_redos_brk.md" "$TMP/r54_redos_q.md" << 'PYEOF'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("[" * 50000 + "S001]\n")
+open(sys.argv[2], "w", encoding="utf-8").write("## Ⅰ. 사건 개요\n- " + '"a“b' * 15000 + "\n")
 PYEOF
+assert_exit 1 "$PY_BIN" "$TIME_PY" 1.0 "$NODE_BIN" "$PREFLIGHT_JS" "$TMP/r54_redos_brk.md"
+assert_exit 0 "$PY_BIN" "$TIME_PY" 1.0 "$NODE_BIN" "$INDEX_JS" strip "$TMP/r54_redos_brk.md"
+assert_exit 0 "$PY_BIN" "$TIME_PY" 1.0 "$NODE_BIN" "$CHECK_JS" --src "$TMP/u_src.md" "$TMP/r54_redos_q.md"
 
 # (12) 2026-12-17 e629c0d 반복 리뷰(R01~R08) 구조 개선 회귀 및 변이 킬·ReDoS 테스트
 "$PY_BIN" - "$TMP" "$DRAFT" << 'PYEOF'
@@ -2673,15 +2660,11 @@ assert_exit 1 "$NODE_BIN" "$CHECK_JS" --src "$TMP/re6_m13_src.md" "$TMP/re6_m13_
 grep -q '달력에 없는 날짜임' "$TMP/last_out.txt"
 
 # R02 CONTINUE_RE 선형 시간(ReDoS 방지) 검증
-"$PY_BIN" - "$TMP/re6_reg.md" "$TMP/re6_redos_cont.md" "$REGS_PY" << 'PYEOF'
-import subprocess, sys, time
-reg, df, py = sys.argv[1:4]
-open(df, "w", encoding="utf-8").write("근로기준법 제5조 " + "①, " * 5000 + "제10조\n")
-t0 = time.perf_counter()
-p = subprocess.run([sys.executable, py, "verify", reg, df], capture_output=True, text=True, timeout=5)
-dt = time.perf_counter() - t0
-assert p.returncode == 0 and dt < 1.0, f"CONTINUE_RE ReDoS: rc={p.returncode} dt={dt:.3f}s"
+"$PY_BIN" - "$TMP/re6_redos_cont.md" << 'PYEOF'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("근로기준법 제5조 " + "①, " * 5000 + "제10조\n")
 PYEOF
+assert_exit 0 "$PY_BIN" "$TIME_PY" 1.0 "$PY_BIN" "$REGS_PY" verify "$TMP/re6_reg.md" "$TMP/re6_redos_cont.md"
 
 echo "[7/7] v0.3.0 회귀 테스트: 조용히 통과하던 결함 7종, 표 색인·게이트 원문 대조·제출 전 검사·투입 기록 비교·수치/진술 대조·별표"
 "$NODE_BIN" "$ROOT/tests/test_v030.mjs" "$PY_BIN"

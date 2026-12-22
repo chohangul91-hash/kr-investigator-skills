@@ -19,6 +19,7 @@ const TOOL = {
   lint: path.join(ROOT, 'skills/statement-qa-designer/scripts/lint_qa.mjs'),
 };
 const CASE = path.join(ROOT, 'examples/synthetic-case');
+const TIME_LIMIT = path.join(ROOT, 'tests/time_limit.py');
 const PY = process.argv[2] || process.env.PY_BIN || 'python3';
 const ONLY = process.env.ONLY || '';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'krinv-v030-'));
@@ -32,13 +33,14 @@ const file = (text, name = `f${seq += 1}.md`) => {
   fs.writeFileSync(p, text);
   return p;
 };
-const run = (tool, ...args) => {
-  const isPy = TOOL[tool].endsWith('.py');
-  const r = spawnSync(isPy ? PY : process.execPath, [TOOL[tool], ...args], {
-    encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
-  });
+const start = (cmd, args) => {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
   return { code: r.status, out: r.stdout, err: r.stderr, all: `${r.stdout}${r.stderr}` };
 };
+const runner = (tool) => (TOOL[tool].endsWith('.py') ? PY : process.execPath);
+const run = (tool, ...args) => start(runner(tool), [TOOL[tool], ...args]);
+// 긴 입력: CPU 1초를 넘기면 종료 코드 99
+const runFast = (tool, ...args) => start(PY, [TIME_LIMIT, '1.0', runner(tool), TOOL[tool], ...args]);
 // want: { code, has: [문구…], not: [문구…] }
 const expect = (name, result, want) => {
   if (ONLY && !name.startsWith(ONLY)) return;
@@ -153,10 +155,10 @@ expect('E1 이어 붙이기 번호 겹침', run('index', 'index', '--prefix', '�
 expect('E1 strip 에는 못 씀', run('index', 'strip', '--tables', formFile), { code: 2 });
 
 { // 긴 공백 줄·같은 근거 번호 반복에서도 길이에 비례하는 시간 안에 끝난다(전에는 4만 자에 1초를 넘김)
-  const started = performance.now();
-  expect('긴 공백 줄 strip', run('index', 'strip', file(`가${' '.repeat(80000)}나 [S001]\n`)), { code: 0, not: ['[S001]'] });
-  expect('같은 근거 번호 반복', run('check', '--src', SRC_A, file(`${'신고했다 [신고-S003] '.repeat(5000)}\n`)), { code: 0 });
-  expect('긴 입력 처리 시간', { code: performance.now() - started < 3000 ? 0 : 1, all: `${performance.now() - started}ms` }, { code: 0 });
+  expect('긴 공백 줄 strip', runFast('index', 'strip', file(`가${' '.repeat(80000)}나 [S001]\n`)), { code: 0, not: ['[S001]'] });
+  expect('같은 근거 번호 반복', runFast('check', '--src', SRC_A, file(`${'신고했다 [신고-S003] '.repeat(5000)}\n`)), { code: 0 });
+  // 여러 줄 인용문을 이어 붙이는 구간에도 닫히지 않은 근거 번호가 들어갈 수 있다
+  expect('여러 줄 인용문 속 닫히지 않은 근거 번호', runFast('check', '--src', SRC_A, file(`신고인은 "가나다 [${'S1-'.repeat(40000)}\n라마바"라고 말했다 [신고-S003].\n`)), { code: 1 });
 }
 
 // ── E3. 결정 전에 대조표를 원문과 대조(gate --src) ───────────────────────────────
