@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // 원문 줄 단위 색인([S001]) 부여 및 최종 출력본 색인 제거 CLI (외부 패키지 없음, Node 18+)
 // 사용법:
-//   node index_sentences.mjs index [--prefix 접두어] [--append] [파일]
+//   node index_sentences.mjs index [--prefix 접두어] [--tables] [--append] [파일]
 //   node index_sentences.mjs strip [파일]
 // index 는 원본에 [S…] 표식이 이미 있으면 색인하지 않고 멈춘다(근거 번호 위조 차단).
 // --append 는 이 도구로 색인한 파일에 줄을 더 붙일 때만 쓴다. --prefix 신고 → [신고-S001]
+// --tables 는 표 행에도 번호를 붙인다(첫 칸 맨 앞: | [신고-S003] 신고인 | …). 표로 된 신고서·문답서에 쓴다
 // 종료 코드: 0 성공 · 1 원본에 표식이 있음(색인하지 않음) · 2 사용법·파일·인코딩 오류
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +20,8 @@ const CITE_TOKEN = String.raw`\[(?:${PREFIX_PAT}-)?S\d+(?:[ \t]*[,~∼～\-–][
 const ID_ELEMENT_RE = new RegExp(String.raw`(?:(${PREFIX_PAT})-)?S?(\d+)`, 'g');
 const EXISTING_LINE_CITE_RE = new RegExp(`^[ \\t]*${CITE_TOKEN}`);
 const LINE_CITE_RE = new RegExp(`^([ \\t\\p{Zs}]*)${CITE_TOKEN}[ \\t\\p{Zs}]?`, 'gmu');
-const INLINE_CITE_RE = new RegExp(`[ \\t\\p{Zs}]*${CITE_TOKEN}`, 'gu');
+// 앞이 공백이 아닌 자리에서만 시작한다(긴 공백마다 다시 훑어 느려지지 않게). 지우는 범위는 같다
+const INLINE_CITE_RE = new RegExp(`(?<![ \\t\\p{Zs}])[ \\t\\p{Zs}]*${CITE_TOKEN}`, 'gu');
 const ANY_CITE_BLOCK_RE = new RegExp(CITE_TOKEN, 'g');
 const HAS_CITE_BLOCK_RE = new RegExp(CITE_TOKEN);
 const EXACT_CITE_TOKEN_RE = new RegExp(`^${CITE_TOKEN}$`);
@@ -45,9 +47,13 @@ const YAML_BLOCK_SCALAR_RE = /^[|>][+-]?\d?[ \t]*(?:#.*)?$/;
 const YAML_NON_FRONT_RE = /^(?:#{1,6}[ \t]|최종[ \t]*판정[ \t]*[:：]|조치[ \t]*방향[ \t]*[:：])/;
 
 // 자모가 풀린 한글(NFD, 맥에서 온 글·일부 PDF 추출 글)은 합친다(NFC). 풀린 채로 두면 「[신고-S002]」 같은 위조 표식을 못 찾는다
-function normalize(text) {
-  return String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').normalize('NFC');
+// 줄바꿈: CRLF·CR 과 유니코드 줄 구분 문자(U+2028·U+2029·U+0085, 워드·PDF 복사본에 섞임)를 모두 한 줄 끝으로 본다.
+// 그대로 두면 정규식 「.」이 이 문자에서 멈춰 색인본의 그 줄을 읽지 못한다
+const LINE_BREAK_RE = /\r\n?|[\u2028\u2029\u0085]/g;
+export function normalizeText(text) {
+  return String(text || '').replace(/^\uFEFF/, '').replace(LINE_BREAK_RE, '\n').normalize('NFC');
 }
+const normalize = normalizeText;
 
 // 첫 줄 '---' 뒤에 유효한 YAML "키: 값" 구조만 이어지다 '---'로 닫힐 때만 YAML 머리말로 본다.
 // 마크다운 제목(#), 근거 번호 표식([S…]), 고정 줄(최종 판정:/조치 방향:), 번호 제목("1. 사건 개요:"),
@@ -134,6 +140,10 @@ export function isValidPrefix(prefix) {
   return PREFIX_RE.test(String(prefix || ''));
 }
 
+// 표 행 첫 칸 맨 앞의 표식(--tables 색인본): 「| [신고-S003] 신고인 | …」
+const TABLE_LEAD_RE = /^[ \t]*\|[ \t]*$/;
+// 번호를 붙일 표 행: 구분 줄(| :--- | --- |)과 모든 칸이 빈 행은 근거가 될 내용이 없다
+const isTableContentRow = (line) => /^[ \t]*\|/.test(line) && /[^\s|:\-–—]/.test(line);
 // 본문 줄의 종류: 'blank' · 'heading' · 'table' · 'break'(구분선) · 'cited'(줄 맨 앞에 표식) · 'text'(색인 대상)
 function bodyLineType(line) {
   const trimmed = line.trim();
@@ -156,7 +166,7 @@ function tokenIds(token) {
   return ids;
 }
 
-// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([S​002], [S‎002], [S︎002] 우회 탐지용)
+// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([S\u200b002], [S\u200e002], [S\ufe0e002] 우회 탐지용)
 export const ZERO_WIDTH_RE = /[\p{Cf}\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
 export const UNICODE_HSPACE_RE = /[\p{Zs}]/gu;
 export function stripZeroWidth(s) {
@@ -176,7 +186,7 @@ export function findIdMarkers(text) {
     const line = normalizeHorizSpace(stripZeroWidth(rawLine));
     const lead = line.match(/^[ \t]*/)[0].length;
     for (const m of line.matchAll(ANY_CITE_BLOCK_RE)) {
-      found.push({ line: idx + 1, kind: kinds[idx], leading: m.index === lead, token: m[0], ids: tokenIds(m[0]) });
+      found.push({ line: idx + 1, kind: kinds[idx], leading: m.index === lead || TABLE_LEAD_RE.test(line.slice(0, m.index)), token: m[0], ids: tokenIds(m[0]) });
     }
   });
   return found;
@@ -203,8 +213,8 @@ export function findLookalikeMarkers(line) {
   return out;
 }
 
-// 색인본 읽기: 본문 줄 맨 앞의 단일 표식만(index 출력 형식) → { line, prefix, num, text }
-const LEADING_SINGLE_RE = new RegExp(String.raw`^[ \t]*\[(?:(${PREFIX_PAT})-)?S(\d+)\][ \t]?(.*)$`);
+// 색인본 읽기: 본문 줄(또는 표 행 첫 칸) 맨 앞의 단일 표식만(index 출력 형식) → { line, prefix, num, text }
+const LEADING_SINGLE_RE = new RegExp(String.raw`^[ \t]*(?:\|[ \t]*)?\[(?:(${PREFIX_PAT})-)?S(\d+)\][ \t]?(.*)$`);
 export function readIndexedLines(text) {
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
@@ -319,7 +329,7 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
 }
 
 // 줄 종류별 개수(투입 전 검사용). lines 는 끝 줄바꿈 뒤 빈 줄을 세지 않는다
-export function lineStats(text) {
+export function lineStats(text, { tables = false } = {}) {
   const clean = normalize(text);
   const lines = clean.split('\n');
   if (clean.endsWith('\n')) lines.pop();
@@ -331,6 +341,7 @@ export function lineStats(text) {
     else {
       const type = bodyLineType(line);
       if (type === 'text' || type === 'cited') stats.indexable += 1;
+      else if (type === 'table' && tables && isTableContentRow(line)) stats.indexable += 1;
       else if (type === 'table') stats.table += 1;
       else if (type === 'heading') stats.heading += 1;
     }
@@ -339,7 +350,7 @@ export function lineStats(text) {
 }
 
 // prefix: 자료별 접두어. 기존 표식은 그대로 두고 같은 접두어의 가장 큰 번호 다음부터 붙인다(점검은 checkExistingIds)
-export function indexSentences(text, { prefix = '' } = {}) {
+export function indexSentences(text, { prefix = '', tables = false } = {}) {
   if (prefix && !isValidPrefix(prefix)) throw new Error(`잘못된 접두어: ${prefix}`);
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
@@ -355,9 +366,14 @@ export function indexSentences(text, { prefix = '' } = {}) {
   });
   const label = prefix ? `${prefix}-S` : 'S';
   return lines.map((line, idx) => {
-    if (kinds[idx] !== 'body' || bodyLineType(line) !== 'text') return line;
+    if (kinds[idx] !== 'body') return line;
+    const type = bodyLineType(line);
+    const isRow = type === 'table' && tables && isTableContentRow(line) && !HAS_CITE_BLOCK_RE.test(line);
+    if (type !== 'text' && !isRow) return line;
     n += 1;
     const tag = `[${label}${String(n).padStart(3, '0')}]`;
+    // 표 행은 첫 칸 안에 넣어야 표가 깨지지 않는다. 「|」 바로 뒤에 「 [번호]」만 끼우면 strip 이 원문을 그대로 되돌린다
+    if (isRow) return line.replace('|', () => `| ${tag}`);
     const lead = line.match(/^[ \t]*/)[0];
     return `${lead}${tag} ${line.slice(lead.length)}`;
   }).join('\n');
@@ -398,23 +414,25 @@ function isDirectRun() {
 }
 
 const USAGE = [
-  '사용법: node index_sentences.mjs index [--prefix 접두어] [--append] [파일경로]',
+  '사용법: node index_sentences.mjs index [--prefix 접두어] [--tables] [--append] [파일경로]',
   '        node index_sentences.mjs strip [파일경로]',
   '  index    본문 줄마다 [S001]… 근거 번호를 붙인다. 원본에 [S…] 표식이 이미 있으면 색인하지 않는다(종료 코드 1)',
   '  --prefix 자료별 접두어(영문·숫자·한글 1~10자). --prefix 신고 → [신고-S001]. 자료가 여러 개면 자료마다 다르게',
+  '  --tables 표 행에도 번호를 붙인다. 표로 작성된 신고서·문답서에 쓴다(| [신고-S003] 신고인 | … |)',
   '  --append 이 도구로 색인한 파일에 줄을 더 붙일 때만. 기존 번호는 두고 가장 큰 번호 다음부터 붙인다',
   '  strip    [S…] 근거 번호를 모두 지운다(제출본 만들기)',
 ].join('\n');
 
 function parseArgs(argv) {
   const [mode, ...rest] = argv;
-  const opts = { mode, file: '', prefix: '', append: false, help: mode === '-h' || mode === '--help' };
+  const opts = { mode, file: '', prefix: '', append: false, tables: false, help: mode === '-h' || mode === '--help' };
   if (opts.help) return opts;
   if (!['index', 'strip'].includes(mode)) return { ...opts, error: true };
   const files = [];
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (arg === '--append') opts.append = true;
+    else if (arg === '--tables') opts.tables = true;
     else if (arg === '--prefix') {
       if (i + 1 >= rest.length) return { ...opts, error: true };
       opts.prefix = rest[++i].normalize('NFC');
@@ -426,7 +444,7 @@ function parseArgs(argv) {
     else files.push(arg);
   }
   if (files.length > 1) return { ...opts, error: true };
-  if (mode === 'strip' && (opts.append || opts.hasPrefix)) return { ...opts, error: true };
+  if (mode === 'strip' && (opts.append || opts.hasPrefix || opts.tables)) return { ...opts, error: true };
   opts.file = files[0] && files[0] !== '-' ? files[0] : '';
   return opts;
 }
@@ -463,12 +481,17 @@ if (isDirectRun()) {
       console.error(`오류: ${problem}`);
       process.exit(1);
     }
-    if (!lineStats(input).indexable) {
-      console.error('오류: 색인할 본문 줄이 없습니다. 빈 파일이거나 모든 줄이 제목·표·코드 블록입니다.');
+    const stats = lineStats(input, { tables: opts.tables });
+    if (!stats.indexable) {
+      console.error('오류: 색인할 본문 줄이 없습니다. 빈 파일이거나 모든 줄이 제목·표·코드 블록입니다.'
+        + (stats.table && !opts.tables ? ' 표로 작성된 자료이면 --tables 를 붙여 표 행도 색인하세요.' : ''));
       process.exit(1);
     }
+    if (stats.table && !opts.tables) {
+      console.error(`[참고] 표 행 ${stats.table}줄에는 번호를 붙이지 않았습니다. 표 내용도 근거로 쓰려면 --tables 를 붙이세요.`);
+    }
   }
-  process.stdout.write(mode === 'index' ? indexSentences(input, { prefix: opts.prefix }) : stripSentenceIds(input));
+  process.stdout.write(mode === 'index' ? indexSentences(input, { prefix: opts.prefix, tables: opts.tables }) : stripSentenceIds(input));
   const fenceLine = unclosedFenceLine(input);
   if (fenceLine) {
     const what = mode === 'index' ? '색인을 붙이지 않았습니다' : '색인을 지우지 않았습니다';

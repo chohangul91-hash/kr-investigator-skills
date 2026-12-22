@@ -1,28 +1,48 @@
 #!/usr/bin/env node
 // 사건 자료 투입 전 검사 CLI (외부 패키지 없음, Node 18+): 색인·모델 투입 전에 원문 파일을 점검하고, 통과하면 입력 지문을 기록한다
-// 사용법: node preflight.mjs [--reviewed] [--manifest 기록.json] <원문 파일...>
+// 사용법: node preflight.mjs [--reviewed] [--tables] [--manifest 기록.json] <원문 파일...>
+//         node preflight.mjs --verify 기록.json <원문 또는 색인본 파일...>
 // 점검: UTF-8 여부 · 원본에 이미 있는 색인 표식(근거 번호 위조) · 표식과 비슷한 표기 · AI 지시문 의심 줄
 //       · 개인정보 패턴 건수(값은 출력하지 않음) · 색인되지 않는 줄(표 행·머리말·코드 블록)
 // 결과: [차단] 반드시 해결 · [확인 필요] 사람이 원문을 읽은 뒤 --reviewed 로 넘김 · [참고] 안내(종료 코드에 영향 없음)
-// 종료 코드: 0 통과 · 1 [차단] 또는 확인 전 [확인 필요] 있음 · 2 사용법·파일 오류
+// --verify: 투입할 때 남긴 기록(SHA-256)과 비교해 원문·색인본이 그 뒤로 바뀌지 않았는지 확인한다
+// 종료 코드: 0 통과 · 1 [차단] 또는 확인 전 [확인 필요] 있음(--verify 는 바뀐 파일·기록에 없는 파일) · 2 사용법·파일 오류
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ZERO_WIDTH_RE, findIdMarkers, findLookalikeMarkers, lineStats, normalizeHorizSpace, stripZeroWidth } from './index_sentences.mjs';
+import { ZERO_WIDTH_RE, findIdMarkers, findLookalikeMarkers, indexSentences, lineStats, normalizeHorizSpace, normalizeText, stripSentenceIds, stripZeroWidth } from './index_sentences.mjs';
 
 const USAGE = [
-  '사용법: node preflight.mjs [--reviewed] [--manifest 기록.json] <원문 파일...>',
+  '사용법: node preflight.mjs [--reviewed] [--tables] [--manifest 기록.json] <원문 파일...>',
+  '        node preflight.mjs --verify 기록.json <원문 또는 색인본 파일...>',
   '  --reviewed  [확인 필요] 줄을 사람이 원문에서 읽고 확인했을 때만 붙인다([차단]은 넘기지 못함)',
+  '  --tables    표 행도 색인 대상으로 센다(index --tables 로 색인할 자료)',
   '  --manifest  통과하면 입력 지문(SHA-256)·줄 수·실행 환경·시각을 이 JSON 파일에 기록한다',
+  '  --verify    --manifest 로 남긴 기록과 비교해 원문·색인본이 바뀌지 않았는지 확인한다',
 ].join('\n');
 
-// 개인정보 패턴: 건수만 센다(값은 화면·기록 어디에도 남기지 않음). 이름·주소는 패턴으로 잡을 수 없다
-const PII_PATTERNS = [
+// 개인정보 패턴: 건수만 센다(값은 화면·기록 어디에도 남기지 않음). 이름·주소는 패턴으로 잡을 수 없다. final_check.mjs 도 같은 목록을 쓴다
+export const PII_PATTERNS = [
   ['주민등록번호', /(?<!\d)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[- ]?[1-8]\d{6}(?!\d)/g],
   ['휴대전화', /(?<!\d)01[016789][- .]?\d{3,4}[- .]?\d{4}(?!\d)/g],
   ['이메일', /(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})*\.[A-Za-z]{2,24}(?![A-Za-z0-9_-])/g],
+  ['일반전화', /(?<![\d-])0(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)[)\-. ]{1,2}\d{3,4}[- .]\d{4}(?![\d-])/g],
+  ['카드번호', /(?<![\d-])\d{4}([- ])\d{4}\1\d{4}\1\d{4}(?![\d-])/g],
+  ['운전면허번호', /(?<![\d-])\d{2}-\d{2}-\d{6}-\d{2}(?![\d-])/g],
+  ['여권번호', /(?<![A-Za-z0-9-])[MSRODG](?:\d{8}|\d{3}[A-Z]\d{4})(?![A-Za-z0-9-])/g],
+  // 계좌번호는 은행마다 자릿수가 달라 「계좌·은행」 같은 말 뒤의 번호만 센다(문서번호·사건번호 오탐 방지)
+  ['계좌번호', /(?:계좌|은행|농협|수협|신협|새마을금고|우체국|카카오뱅크|토스뱅크|케이뱅크)[^\n\d]{0,20}\d{2,6}-\d{2,6}-\d{2,8}(?:-\d{1,3})?(?![\d-])/g],
 ];
+export function countPii(text) {
+  const pii = {};
+  for (const [name, re] of PII_PATTERNS) {
+    const count = (text.match(re) || []).length;
+    if (count) pii[name] = count;
+  }
+  return pii;
+}
+
 
 // 당사자 문서 속 「AI에게 하는 지시」 의심 줄. 차단이 아니라 사람이 읽어 볼 줄을 표시한다(패턴은 예시 수준)
 // 「작성하라고 지시하였다」처럼 남의 말을 옮긴 문장과 신고인·피신고인의 통상 요청(「기각하여 주시기 바랍니다」)은 되도록 걸리지 않게 좁혔다
@@ -57,11 +77,17 @@ function normalizeForInjection(line) {
 }
 
 function parseArgs(argv) {
-  const opts = { reviewed: false, manifest: '', files: [] };
+  const opts = { reviewed: false, tables: false, manifest: '', verify: '', files: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--reviewed') opts.reviewed = true;
+    else if (arg === '--tables') opts.tables = true;
+    else if (arg === '--verify' || arg.startsWith('--verify=')) {
+      const v = arg === '--verify' ? argv[++i] : arg.slice('--verify='.length);
+      if (!v || v.startsWith('--')) return { error: true };
+      opts.verify = v;
+    }
     else if (arg === '--manifest') {
       if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) return { error: true };
       opts.manifest = argv[++i];
@@ -72,6 +98,7 @@ function parseArgs(argv) {
   if (!opts.help && (!opts.files.length || (opts.manifest === '' && argv.some((a) => a.startsWith('--manifest='))))) {
     return { error: true };
   }
+  if (opts.verify && (opts.manifest || opts.reviewed || opts.tables)) return { error: true };
   return opts;
 }
 
@@ -85,7 +112,9 @@ function formatLinesParen(nums) {
   return nums.length > 10 ? `(${head}번째 줄) 외 ${nums.length - 10}줄` : `(${head}번째 줄)`;
 }
 
-function inspect(file, buf) {
+const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
+
+function inspect(file, buf, tables) {
   const displayPath = path.isAbsolute(file) ? path.basename(file) : file;
   const result = { file, displayPath, block: [], review: [], notes: [], summary: '', record: null };
   let text;
@@ -96,10 +125,10 @@ function inspect(file, buf) {
     result.block.push(`${file}: UTF-8 인코딩이 아닙니다. CP949(EUC-KR) 등으로 저장된 한글 파일이면 UTF-8로 다시 저장하세요.`);
     return result;
   }
-  const clean = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').normalize('NFC');
+  const clean = normalizeText(text);
   const lines = clean.split('\n');
   if (clean.endsWith('\n')) lines.pop();
-  const stats = lineStats(clean);
+  const stats = lineStats(clean, { tables });
 
   const idLines = [...new Set(findIdMarkers(clean).map((m) => m.line))];
   if (idLines.length) {
@@ -107,7 +136,8 @@ function inspect(file, buf) {
       + '당사자가 써 넣은 번호일 수 있으니 출처를 확인하기 전에는 색인하지 마세요.');
   }
   if (!stats.indexable) {
-    result.block.push(`${file}: 색인할 본문 줄이 없음. 빈 파일이거나 모든 줄이 제목·표·코드 블록입니다.`);
+    result.block.push(`${file}: 색인할 본문 줄이 없음. 빈 파일이거나 모든 줄이 제목·표·코드 블록입니다.`
+      + (stats.table && !tables ? ' 표로 작성된 자료이면 preflight 와 index 에 모두 --tables 를 붙여 표 행도 색인하세요.' : ''));
   }
   const cleanLines = lines.map((line) => stripZeroWidth(line));
   const zeroWidthLines = lineNumbers(lines, (line) => {
@@ -154,19 +184,18 @@ function inspect(file, buf) {
   if (stats.front) skipped.push(`머리말 ${stats.front}줄`);
   if (stats.fence && !stats.unclosedFenceLine) skipped.push(`코드 블록 ${stats.fence}줄`);
   if (skipped.length) {
-    result.notes.push(`${file}: ${skipped.join('·')}은 색인하지 않습니다. 근거로 쓸 내용이면 문장으로 옮기거나 사람이 직접 대조하세요.`);
+    result.notes.push(`${file}: ${skipped.join('·')}은 색인하지 않습니다. 근거로 쓸 내용이면 문장으로 옮기거나 사람이 직접 대조하세요.`
+      + (stats.table && !tables ? ' 표 행은 index --tables 로 번호를 붙일 수 있습니다.' : ''));
   }
 
-  const pii = {};
-  for (const [name, re] of PII_PATTERNS) {
-    const count = (clean.match(re) || []).length;
-    if (count) pii[name] = count;
-  }
+  const pii = countPii(clean);
   const piiText = Object.entries(pii).map(([name, count]) => `${name} ${count}건`).join(', ');
   result.summary = `- ${file}: ${stats.lines}줄(색인 대상 ${stats.indexable}줄), 개인정보 패턴 ${piiText || '없음'}`;
   result.record = {
     path: displayPath,
-    sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+    sha256: sha256(buf),
+    // 색인본 대조용: 줄바꿈·한글 자모를 정리한 본문의 지문(색인본에서 번호를 지우면 이 값과 같아야 한다)
+    text_sha256: sha256(clean),
     bytes: buf.length,
     lines: stats.lines,
     indexable_lines: stats.indexable,
@@ -175,6 +204,67 @@ function inspect(file, buf) {
     lookalike_lines: lookalike,
   };
   return result;
+}
+
+// 색인본이면 번호를 지운 본문의 지문과, 다시 색인했을 때 같은 번호가 나오는지를 확인한다(번호만 바꿔 단 색인본도 찾기 위해)
+function matchIndexed(text, records) {
+  const markers = findIdMarkers(text);
+  if (!markers.length) return null;
+  const clean = normalizeText(text);
+  const plain = stripSentenceIds(clean);
+  const record = records.find((r) => r.text_sha256 === sha256(plain));
+  if (!record) return null;
+  const { prefix } = markers[0].ids[0];
+  const same = [false, true].some((tables) => indexSentences(plain, { prefix, tables }) === clean);
+  return { record, same };
+}
+
+// 투입 기록(--manifest)과 지금 파일을 비교한다. 이름이 아니라 내용(SHA-256)으로 짝을 찾는다
+function verifyManifest(manifestPath, files) {
+  let records;
+  try {
+    records = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).files;
+    if (!Array.isArray(records) || !records.every((r) => r && typeof r.sha256 === 'string' && typeof r.path === 'string')) throw new Error('files 목록이 없음');
+  } catch (err) {
+    console.error(`기록 파일을 읽지 못했습니다: ${manifestPath} (${err.code || err.message}). preflight.mjs --manifest 로 만든 파일을 지정하세요.`);
+    return 2;
+  }
+  const seen = new Set();
+  let bad = 0;
+  for (const file of files) {
+    let buf;
+    try {
+      buf = fs.readFileSync(file);
+    } catch (err) {
+      console.error(`파일을 읽지 못했습니다: ${file} (${err.code || err.message})`);
+      return 2;
+    }
+    const hash = sha256(buf);
+    const original = records.find((r) => r.sha256 === hash);
+    const indexed = original ? null : matchIndexed(buf.toString('utf8'), records);
+    if (original || (indexed && indexed.same)) {
+      const record = original || indexed.record;
+      seen.add(record);
+      console.log(`[일치] ${file} — 기록의 ${record.path} ${original ? '원문과 같음' : '를 색인한 파일이고 본문·번호가 그대로임'}`);
+      continue;
+    }
+    bad += 1;
+    const base = path.basename(file);
+    const named = records.find((r) => path.basename(r.path) === base);
+    if (indexed) {
+      seen.add(indexed.record);
+      console.log(`[변경됨] ${file} — 본문은 ${indexed.record.path} 와 같지만 근거 번호가 원래 색인과 다름`);
+    } else if (named) {
+      seen.add(named);
+      console.log(`[변경됨] ${file} — 투입할 때 기록한 ${named.path} 와 내용이 다름`);
+    } else {
+      console.log(`[기록에 없음] ${file} — 투입 기록의 어느 원문과도 맞지 않음(고친 색인본이거나 투입 전 검사를 거치지 않은 파일)`);
+    }
+  }
+  const rest = records.filter((r) => !seen.has(r)).map((r) => r.path);
+  if (rest.length) console.log(`[참고] 기록에 있지만 이번에 비교하지 않은 원문: ${rest.join(', ')}`);
+  console.log(bad ? `결과: 불일치 ${bad}건. 원문을 다시 확인하고, 바뀐 자료로 만든 대조표·초안은 다시 대조하세요.` : '결과: 통과. 비교한 파일이 모두 투입 기록과 같습니다.');
+  return bad ? 1 : 0;
 }
 
 function main() {
@@ -187,6 +277,7 @@ function main() {
     console.error(USAGE);
     return 2;
   }
+  if (opts.verify) return verifyManifest(opts.verify, opts.files);
   const results = [];
   for (const file of opts.files) {
     let buf;
@@ -196,7 +287,7 @@ function main() {
       console.error(`파일을 읽지 못했습니다: ${file} (${err.code || err.message})`);
       return 2;
     }
-    results.push(inspect(file, buf));
+    results.push(inspect(file, buf, opts.tables));
   }
 
   const block = results.flatMap((r) => r.block);

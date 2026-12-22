@@ -32,15 +32,18 @@ assert_exit() {
   fi
 }
 
-echo "[1/6] 구문 검사 (Node / Python, .pyc 생성 없음)"
+echo "[1/7] 구문 검사 (Node / Python, .pyc 생성 없음)"
 "$NODE_BIN" --check "$LINT_JS"
 "$NODE_BIN" --check "$INDEX_JS"
 "$NODE_BIN" --check "$PREFLIGHT_JS"
 "$NODE_BIN" --check "$CHECK_JS"
 "$NODE_BIN" --check "$GATE_JS"
+"$NODE_BIN" --check "$ROOT/skills/investigation-guardrail/scripts/fact_checks.mjs"
+"$NODE_BIN" --check "$ROOT/skills/investigation-guardrail/scripts/final_check.mjs"
+"$NODE_BIN" --check "$ROOT/tests/test_v030.mjs"
 "$PY_BIN" -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$REGS_PY"
 
-echo "[2/6] 원문 줄 색인 부여·제거, 근거 번호 위조 차단·자료별 접두어, 투입 전 검사(preflight)"
+echo "[2/7] 원문 줄 색인 부여·제거, 근거 번호 위조 차단·자료별 접두어, 투입 전 검사(preflight)"
 assert_exit 0 "$NODE_BIN" "$INDEX_JS" --help
 assert_exit 2 "$NODE_BIN" "$INDEX_JS" index "$TMP/missing_file.txt"
 assert_exit 2 "$NODE_BIN" "$INDEX_JS" index "$SAMPLE_CASE_1" extra_arg
@@ -330,7 +333,7 @@ assert_exit 0 "$NODE_BIN" "$PREFLIGHT_JS" "$TMP/r10_sys_ok.md"
 printf '[S001-S250] 범위\n[S002] 중복\n새 줄\n' > "$TMP/r10_dup.md"
 assert_exit 1 "$NODE_BIN" "$INDEX_JS" index --append "$TMP/r10_dup.md"
 
-echo "[3/6] 한글·공백 경로 및 심링크 실행 테스트"
+echo "[3/7] 한글·공백 경로 및 심링크 실행 테스트"
 mkdir -p "$TMP/바탕 화면"
 ln -s "$INDEX_JS" "$TMP/바탕 화면/index_link.mjs"
 ln -s "$LINT_JS" "$TMP/바탕 화면/lint_link.mjs"
@@ -345,7 +348,7 @@ assert_exit 0 "$NODE_BIN" "$TMP/바탕 화면/guardrail_scripts/preflight.mjs" "
 assert_exit 0 "$NODE_BIN" "$TMP/바탕 화면/guardrail_scripts/check_draft.mjs" --help
 assert_exit 0 "$NODE_BIN" "$TMP/바탕 화면/gate_link.mjs" "$ROOT/examples/synthetic-case/03_대조표.md" "$ROOT/examples/synthetic-case/04_decisions.json"
 
-echo "[4/6] 문답조서 문항 린터(lint_qa.mjs) 종료 코드·정확도·느린 파이프 테스트"
+echo "[4/7] 문답조서 문항 린터(lint_qa.mjs) 종료 코드·정확도·느린 파이프 테스트"
 assert_exit 0 "$NODE_BIN" "$LINT_JS" --help
 assert_exit 2 "$NODE_BIN" "$LINT_JS" "$TMP/missing_qa.md"
 assert_exit 2 "$NODE_BIN" "$LINT_JS" "$SAMPLE_CASE_1" extra_arg
@@ -607,7 +610,7 @@ grep -q '문항 수' "$TMP/last_out.txt"
 assert_exit 1 "$NODE_BIN" "$LINT_JS" "$TMP/r10_qa_zero.md"
 grep -q '문항 형식.*찾지 못' "$TMP/last_out.txt"
 
-echo "[5/6] 로컬 규정 BM25 검색 및 조문 검증·교차참조·가지조문 테스트"
+echo "[5/7] 로컬 규정 BM25 검색 및 조문 검증·교차참조·가지조문 테스트"
 SEARCH_OUT=$("$PY_BIN" "$REGS_PY" search "$SAMPLE_REG" "직장 내 괴롭힘 폭언 징계" -k 2)
 echo "$SEARCH_OUT" | head -n 1 | grep -q '제5조'
 assert_exit 2 "$PY_BIN" "$REGS_PY" search "$SAMPLE_REG" "폭언" -k -1
@@ -1009,7 +1012,7 @@ assert_exit 0 "$PY_BIN" "$REGS_PY" verify "$TMP/r07_tight.md" "$TMP/r07_tight_d.
 assert_exit 1 "$PY_BIN" "$REGS_PY" verify "$SAMPLE_REG" "$TMP/r03_reg_inv.md"
 grep -qF '제99조' "$TMP/last_out.txt"
 
-echo "[6/6] 조사관 결정 게이트(gate.mjs)·보고서 초안 원문 대조(check_draft.mjs)"
+echo "[6/7] 조사관 결정 게이트(gate.mjs)·보고서 초안 원문 대조(check_draft.mjs)"
 EX_DIR="$ROOT/examples/synthetic-case"
 MATRIX="$EX_DIR/03_대조표.md"
 DECISIONS="$EX_DIR/04_decisions.json"
@@ -2679,5 +2682,8 @@ p = subprocess.run([sys.executable, py, "verify", reg, df], capture_output=True,
 dt = time.perf_counter() - t0
 assert p.returncode == 0 and dt < 1.0, f"CONTINUE_RE ReDoS: rc={p.returncode} dt={dt:.3f}s"
 PYEOF
+
+echo "[7/7] v0.3.0 회귀 테스트: 조용히 통과하던 결함 7종, 표 색인·게이트 원문 대조·제출 전 검사·투입 기록 비교·수치/진술 대조·별표"
+"$NODE_BIN" "$ROOT/tests/test_v030.mjs" "$PY_BIN"
 
 echo "ALL_TESTS_PASSED"
